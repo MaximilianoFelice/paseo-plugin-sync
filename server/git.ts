@@ -4,7 +4,7 @@ import type { Exec } from "./exec";
 
 const NET_TIMEOUT_MS = 120_000;
 const LOCAL_TIMEOUT_MS = 30_000;
-const REJECTED_RE = /rejected|non-fast-forward|fetch first/i;
+const REJECTED_RE = /\[rejected\]|non-fast-forward|fetch first/i;
 
 /** Local checkout of the sync repo. Never writes git config; identity is passed per commit. */
 export class GitRepo {
@@ -17,7 +17,7 @@ export class GitRepo {
   ) {}
 
   private netEnv(): NodeJS.ProcessEnv {
-    return { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+    return { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
   }
 
   private git(args: string[], net = false) {
@@ -91,6 +91,8 @@ export class GitRepo {
       "user.name=paseo-sync",
       "-c",
       `user.email=paseo-sync@${this.serverId}.local`,
+      "-c",
+      "commit.gpgsign=false",
       "commit",
       "-m",
       message,

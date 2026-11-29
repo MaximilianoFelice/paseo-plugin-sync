@@ -1,21 +1,24 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { realExec, type Exec } from "../server/exec";
 import { GitRepo } from "../server/git";
 
-const exec: Exec = (cmd, args, opts = {}) =>
+const execWith =
+  (globalConfig: string): Exec =>
+  (cmd, args, opts = {}) =>
   realExec(cmd, args, {
     timeoutMs: 30_000,
     ...opts,
     env: {
       ...process.env,
-      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_GLOBAL: globalConfig,
       GIT_CONFIG_NOSYSTEM: "1",
       ...opts.env,
     },
   });
+const exec = execWith("/dev/null");
 
 let root: string;
 let remote: string;
@@ -104,5 +107,25 @@ describe("GitRepo", () => {
     await exec("git", ["remote", "add", "origin", join(root, "elsewhere.git")], { cwd: dir });
     await expect(new GitRepo(exec, dir, remote, "main", "srv").sync()).rejects.toThrow(/origin/);
     expect(readFileSync(join(dir, "precious.txt"), "utf8")).toBe("keep");
+  });
+
+  it("push declined by a pre-receive hook throws instead of returning rejected", async () => {
+    const hook = join(root, "remote.git", "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\necho nope >&2\nexit 1\n");
+    chmodSync(hook, 0o755);
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    await a.commitAll("first");
+    await expect(a.push()).rejects.toThrow(/remote rejected|declined|nope/);
+  });
+
+  it("commit ignores user signing configuration", async () => {
+    const cfg = join(root, "gitconfig");
+    writeFileSync(cfg, "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/bogus-gpg\n");
+    const a = new GitRepo(execWith(cfg), join(root, "a"), remote, "main", "srv");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    expect(await a.commitAll("first")).toBe(true);
   });
 });
