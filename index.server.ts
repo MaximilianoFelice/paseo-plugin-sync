@@ -7,7 +7,7 @@ import { runCycle } from "./server/cycle";
 import { readServerId, resolvePaseoHome } from "./server/env";
 import { realExec } from "./server/exec";
 import { GitRepo } from "./server/git";
-import { startScheduler } from "./server/scheduler";
+import { intervalMsFor, serialize, startScheduler } from "./server/scheduler";
 import { syncSettings, type SyncSettings } from "./shared/settings";
 
 const PREFIX = "[paseo-sync]";
@@ -18,18 +18,27 @@ function redact(url: string): string {
   return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]+@/i, "$1***@");
 }
 
+/**
+ * Module-level: cleanup and settings restarts don't abort an in-flight cycle, so every cycle
+ * (from any scheduler or contribute() instance) goes through this one lock.
+ */
+const cycleLock = serialize();
+
 const moduleDir = dirname(fileURLToPath(import.meta.url));
 
 function start(home: string, s: SyncSettings): () => void {
   const log = (m: string) => console.log(m);
   const cli = new PaseoCli(realExec, s.paseoBin, home);
   let serverId: string | undefined;
-  return startScheduler({
-    intervalMs: Math.max(1, s.intervalMinutes) * 60_000,
+  let stopped = false;
+  const stopScheduler = startScheduler({
+    intervalMs: intervalMsFor(s.intervalMinutes),
     watchDir: join(home, "plugin-settings"),
     debounceMs: DEBOUNCE_MS,
     log,
-    run: async () => {
+    run: () => cycleLock(async () => {
+      // Queued behind another scheduler's cycle and stopped meanwhile: these settings are stale.
+      if (stopped) return;
       try {
         serverId ??= await readServerId(home);
       } catch (e) {
@@ -41,8 +50,12 @@ function start(home: string, s: SyncSettings): () => void {
       const line = `${PREFIX} cycle ${r.status} actions=${r.actions}${r.error ? ` error=${r.error}` : ""}`;
       if (r.status === "error") console.error(line);
       else console.log(line);
-    },
+    }),
   });
+  return () => {
+    stopped = true;
+    stopScheduler();
+  };
 }
 
 export default function contribute(server: PluginServerContext) {

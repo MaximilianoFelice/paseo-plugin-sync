@@ -128,3 +128,58 @@ describe("defaultWatch", () => {
     expect(defaultWatch("/definitely/not/here/plugin-settings", () => {})).toBeNull();
   });
 });
+
+describe("serialize (single-flight across schedulers)", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("a new scheduler's run waits for the stopped scheduler's in-flight run", async () => {
+    const { serialize } = await import("../server/scheduler");
+    const serial = serialize();
+    let active = 0;
+    let maxActive = 0;
+    const events: string[] = [];
+    let releaseA: () => void = () => {};
+    const runA = vi.fn(() => serial(() => {
+      active++; maxActive = Math.max(maxActive, active); events.push("A:start");
+      return new Promise<void>((r) => { releaseA = () => { active--; events.push("A:end"); r(); }; });
+    }));
+    const runB = vi.fn(() => serial(async () => {
+      active++; maxActive = Math.max(maxActive, active); events.push("B:start");
+      active--; events.push("B:end");
+    }));
+    const logs: string[] = [];
+    const stopA = startScheduler({ run: runA, intervalMs: 60_000, watchDir: "/w", debounceMs: 1_000, watch: () => null, log: (m) => logs.push(m) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toEqual(["A:start"]);
+    stopA();
+    expect(logs.some((l) => l.includes("stop requested; finishing current cycle"))).toBe(true);
+    const stopB = startScheduler({ run: runB, intervalMs: 60_000, watchDir: "/w", debounceMs: 1_000, watch: () => null, log: () => {} });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(events).toEqual(["A:start"]);
+    releaseA();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toEqual(["A:start", "A:end", "B:start", "B:end"]);
+    expect(maxActive).toBe(1);
+    stopB();
+  });
+
+  it("a rejected run does not block later runs", async () => {
+    const { serialize } = await import("../server/scheduler");
+    const serial = serialize();
+    await expect(serial(async () => { throw new Error("x"); })).rejects.toThrow("x");
+    await expect(serial(async () => 42)).resolves.toBe(42);
+  });
+});
+
+describe("intervalMsFor", () => {
+  it("converts minutes and clamps to the setInterval maximum", async () => {
+    const { intervalMsFor, MAX_TIMER_MS } = await import("../server/scheduler");
+    expect(MAX_TIMER_MS).toBe(2 ** 31 - 1);
+    expect(intervalMsFor(5)).toBe(300_000);
+    expect(intervalMsFor(0)).toBe(60_000);
+    expect(intervalMsFor(35_791)).toBe(35_791 * 60_000);
+    expect(intervalMsFor(35_792)).toBe(2 ** 31 - 1);
+    expect(intervalMsFor(1e9)).toBe(2 ** 31 - 1);
+  });
+});

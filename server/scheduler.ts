@@ -28,6 +28,28 @@ const realTimers = (): Timers => ({
   clearInterval: (h) => globalThis.clearInterval(h as ReturnType<typeof globalThis.setInterval>),
 });
 
+/** Largest delay setInterval/setTimeout accept; Node clamps anything larger to 1 ms. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Interval in ms for `minutes` (at least 1 minute), clamped to MAX_TIMER_MS. */
+export function intervalMsFor(minutes: number): number {
+  return Math.min(Math.max(1, minutes) * 60_000, MAX_TIMER_MS);
+}
+
+/**
+ * Single-flight lock: each call waits for every earlier call to settle before running `fn`.
+ * Share one instance across scheduler restarts so a stopped scheduler's in-flight run never
+ * overlaps the next scheduler's first run.
+ */
+export function serialize(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let inflight: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = inflight.then(fn, fn);
+    inflight = p.catch(() => {});
+    return p;
+  };
+}
+
 let warnedWatch = false;
 
 export function defaultWatch(dir: string, onEvent: () => void, log: (m: string) => void = console.log): Watcher | null {
@@ -93,6 +115,7 @@ export function startScheduler(o: SchedulerOptions): () => void {
     if (stopped) return;
     stopped = true;
     pending = false;
+    if (running) log("[paseo-sync] stop requested; finishing current cycle");
     t.clearInterval(interval);
     if (debounce !== undefined) t.clearTimeout(debounce);
     debounce = undefined;
