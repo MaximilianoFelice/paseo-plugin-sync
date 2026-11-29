@@ -61,17 +61,38 @@ function changedPlugins(plan: Plan, remote: PluginsFile): string[] {
   );
 }
 
-/** Reads the local inventory, dropping settings keys that must never reach the repo. */
-async function inventory(d: CycleDeps, log: (m: string) => void): Promise<LocalInventory> {
+/** True when the bytes parse as JSON (a leading UTF-8 BOM is tolerated). Content stays opaque otherwise. */
+function isJson(bytes: Buffer): boolean {
+  try {
+    JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, ""));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads the local inventory, dropping settings keys that must never reach the repo. `unknown` are
+ * settings whose local state can't be trusted this cycle (e.g. a file caught mid-write).
+ */
+async function inventory(
+  d: CycleDeps,
+  log: (m: string) => void,
+): Promise<{ local: LocalInventory; unknown: Set<string> }> {
   const listed = parsePluginList(await d.cli.ls());
   const settings = await scanSettings(d.home);
+  const unknown = new Set<string>();
   for (const key of Object.keys(settings)) {
     if (!isSafeKey(key)) {
       log(`warning: skipping settings file with unsafe key: ${key}`);
       delete settings[key];
+    } else if (!isJson(settings[key].bytes)) {
+      log(`warning: skipping ${key} this cycle: not valid JSON (being written?)`);
+      delete settings[key];
+      unknown.add(key);
     }
   }
-  return { ...listed, settings };
+  return { local: { ...listed, settings }, unknown };
 }
 
 /**
@@ -205,10 +226,17 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       await d.git.sync();
       const remote = await readRepoState(repoDir);
-      const local = await inventory(d, log);
+      const { local, unknown } = await inventory(d, log);
       const snapshot = baseline;
       const at = d.now();
-      const plan = reconcile({ snapshot, local, remote, now: at.toISOString(), serverId: d.serverId });
+      const plan = reconcile({
+        snapshot,
+        local,
+        remote,
+        now: at.toISOString(),
+        serverId: d.serverId,
+        hold: { settings: unknown },
+      });
       actions = plan.actions.length;
 
       if (d.dryRun) {

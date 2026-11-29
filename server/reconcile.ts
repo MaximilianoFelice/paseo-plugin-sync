@@ -28,6 +28,11 @@ export type Plan = {
   base: Snapshot;
   nextSnapshot: Snapshot;
   changed: boolean;
+  /**
+   * Absences this host originates and publishes: plugin tombstones and settings marked deleted
+   * because they're gone locally. Deletions that follow a remote tombstone are not included.
+   */
+  absences: { plugins: string[]; settings: SettingsKey[] };
 };
 
 export type ReconcileInput = {
@@ -36,6 +41,11 @@ export type ReconcileInput = {
   remote: { plugins: PluginsFile; index: SettingsIndex };
   now: string;
   serverId: string;
+  /**
+   * Entries whose local state is unknown or must not be acted on this cycle: no action, nothing
+   * published for them, their snapshot entry is kept as-is. Settings of a held plugin are held too.
+   */
+  hold?: { plugins?: Iterable<string>; settings?: Iterable<SettingsKey> };
 };
 
 const ACTION_ORDER: Action["type"][] = ["install", "update", "setEnabled", "writeSettings", "deleteSettings", "remove"];
@@ -81,6 +91,9 @@ const sorted = (...sets: Iterable<string>[]) => [...new Set(sets.flatMap((s) => 
 
 export function reconcile(i: ReconcileInput): Plan {
   const { snapshot, local, remote, now, serverId } = i;
+  const heldPlugins = new Set(i.hold?.plugins ?? []);
+  const heldSettings = new Set(i.hold?.settings ?? []);
+  const absences: Plan["absences"] = { plugins: [], settings: [] };
   const unreproducible = new Set(Object.keys(local.unreproducible));
 
   const base: Snapshot = { plugins: {}, settings: {} };
@@ -116,6 +129,11 @@ export function reconcile(i: ReconcileInput): Plan {
     const L = base.plugins[id];
     const R = remote.plugins.plugins[id];
     const RL = R ? toLive(R) : undefined;
+
+    if (heldPlugins.has(id)) {
+      if (S) next.plugins[id] = S;
+      continue;
+    }
 
     let localChanged: boolean;
     let remoteChanged: boolean;
@@ -158,6 +176,7 @@ export function reconcile(i: ReconcileInput): Plan {
         if (R && !R.removed) {
           plugins.plugins[id] = { removed: true, updatedAt: now, updatedBy: serverId };
           changed = true;
+          absences.plugins.push(id);
         }
         tombstoned.add(id);
       }
@@ -183,12 +202,14 @@ export function reconcile(i: ReconcileInput): Plan {
     Object.keys(remote.index),
   ).filter((k) => keyPlugin(k) !== SELF_ID && isSafeKey(k));
 
-  const markDeleted = (key: SettingsKey) => {
+  /** `localOrigin`: the doc is gone here (not following a remote tombstone of its plugin). */
+  const markDeleted = (key: SettingsKey, localOrigin: boolean) => {
     const R = index[key];
     if (R && !R.deleted) {
       index[key] = { deleted: true, updatedAt: now, updatedBy: serverId };
       unpublish.push(key);
       changed = true;
+      if (localOrigin && !remote.plugins.plugins[keyPlugin(key)]?.removed) absences.settings.push(key);
     }
   };
 
@@ -203,12 +224,16 @@ export function reconcile(i: ReconcileInput): Plan {
     if (removing.has(owner)) {
       // The plugin is being uninstalled here because of a remote tombstone: its settings go too.
       if (L !== undefined) actions.push({ type: "deleteSettings", key });
-      markDeleted(key);
+      markDeleted(key, false);
+      continue;
+    }
+    if (heldSettings.has(key) || heldPlugins.has(owner)) {
+      if (S !== undefined) next.settings[key] = S;
       continue;
     }
     if (tombstoned.has(owner) && L === undefined) {
       // Uninstalled locally (Paseo removed its settings): mark its docs deleted in the repo.
-      markDeleted(key);
+      markDeleted(key, true);
       continue;
     }
 
@@ -247,7 +272,7 @@ export function reconcile(i: ReconcileInput): Plan {
           changed = true;
         }
       } else {
-        markDeleted(key);
+        markDeleted(key, true);
       }
     } else {
       if (RH !== undefined) {
@@ -261,7 +286,7 @@ export function reconcile(i: ReconcileInput): Plan {
 
   actions.sort((a, b) => ACTION_ORDER.indexOf(a.type) - ACTION_ORDER.indexOf(b.type)); // stable: keeps sorted ids/keys
 
-  return { actions, plugins, index, publish, unpublish, base, nextSnapshot: next, changed };
+  return { actions, plugins, index, publish, unpublish, base, nextSnapshot: next, changed, absences };
 }
 
 /**

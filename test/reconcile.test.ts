@@ -396,6 +396,40 @@ describe("reconcile", () => {
   });
 });
 
+describe("reconcile hold", () => {
+  it("held settings and plugins (and a held plugin's settings) keep their snapshot entry, no action, no publication", () => {
+    const snapshot: Snapshot = { plugins: { mermaid: MERMAID }, settings: { [GROUPS]: "g1", "mermaid/t.json": "t1" } };
+    const plan = reconcile({
+      snapshot,
+      local: inv({}, {}),
+      remote: remote({ mermaid: live(MERMAID) }, { [GROUPS]: { hash: "g2", updatedAt: T0, updatedBy: OTHER }, "mermaid/t.json": { hash: "t1", updatedAt: T0, updatedBy: OTHER } }),
+      now: NOW,
+      serverId: ME,
+      hold: { plugins: ["mermaid"], settings: [GROUPS] },
+    });
+    expect(plan.actions).toEqual([]);
+    expect(plan.changed).toBe(false);
+    expect(plan.absences).toEqual({ plugins: [], settings: [] });
+    expect(plan.nextSnapshot).toEqual(snapshot);
+  });
+
+  it("absences list local-origin tombstones and deletions, not those following a remote tombstone", () => {
+    const X = npm("x", "1");
+    const plan = reconcile({
+      snapshot: { plugins: { mermaid: MERMAID, x: X }, settings: { "mermaid/t.json": "t1", "x/a.json": "a1" } },
+      local: inv({}, {}),
+      remote: remote(
+        { mermaid: live(MERMAID), x: tomb() },
+        { "mermaid/t.json": { hash: "t1", updatedAt: T0, updatedBy: OTHER }, "x/a.json": { hash: "a1", updatedAt: T0, updatedBy: OTHER } },
+      ),
+      now: NOW,
+      serverId: ME,
+    });
+    expect(plan.absences).toEqual({ plugins: ["mermaid"], settings: ["mermaid/t.json"] });
+    expect(plan.unpublish.sort()).toEqual(["mermaid/t.json", "x/a.json"]);
+  });
+});
+
 describe("snapshot io", () => {
   const dirs: string[] = [];
   afterEach(async () => {

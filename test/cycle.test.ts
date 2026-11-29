@@ -533,4 +533,34 @@ describe("runCycle", { timeout: 60_000 }, () => {
     expect((await remotePlugins())["better-paseo"]).toMatchObject({ enabled: false, updatedBy: "srv-a" });
     expect(await cycle(C)).toMatchObject({ status: "ok", actions: 0 });
   });
+
+  it("a settings file that isn't valid JSON (mid-write) is skipped: not published, not overwritten", async () => {
+    const { A, B } = await seeded();
+    const snapPath = join(A.home, "plugin-sync", "last-synced.json");
+    const snapBefore = JSON.parse(readFileSync(snapPath, "utf8")).settings["sidebar-plus/groups.json"];
+    writeSetting(A, "sidebar-plus/groups.json", '{"groups":[{"na');
+    writeSetting(A, "mermaid/theme.json", "");
+    expect(await cycle(A)).toMatchObject({ status: "ok", actions: 0 });
+    expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe(GROUPS);
+    expect(await remoteFile("settings/mermaid/theme.json")).toBe('{"theme":"dark"}');
+    const idx = JSON.parse(await remoteFile("settings-index.json"));
+    expect(idx["mermaid/theme.json"].deleted).toBeUndefined();
+    expect(A.logs.some((l) => l.startsWith("[paseo-sync] warning") && l.includes("sidebar-plus/groups.json"))).toBe(true);
+    expect(JSON.parse(readFileSync(snapPath, "utf8")).settings["sidebar-plus/groups.json"]).toBe(snapBefore);
+
+    // B publishes a new version: A doesn't write over its half-written file
+    const fromB = '{"groups":[{"name":"b"}]}\n';
+    writeSetting(B, "sidebar-plus/groups.json", fromB);
+    expect(await cycle(B)).toMatchObject({ status: "ok" });
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    expect(readSetting(A, "sidebar-plus/groups.json")).toBe('{"groups":[{"na');
+
+    // A's write completes: now it syncs normally (receives B's theme back, publishes its groups)
+    await new Promise((r) => setTimeout(r, 20));
+    const done = '{"groups":[{"name":"a"}]}\n';
+    writeSetting(A, "sidebar-plus/groups.json", done);
+    writeSetting(A, "mermaid/theme.json", '{"theme":"dark"}');
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe(done);
+  });
 });
