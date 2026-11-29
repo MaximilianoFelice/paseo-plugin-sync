@@ -1,0 +1,111 @@
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type { Exec } from "./exec";
+
+const NET_TIMEOUT_MS = 120_000;
+const LOCAL_TIMEOUT_MS = 30_000;
+const REJECTED_RE = /rejected|non-fast-forward|fetch first/i;
+
+/** Local checkout of the sync repo. Never writes git config; identity is passed per commit. */
+export class GitRepo {
+  constructor(
+    private readonly exec: Exec,
+    private readonly dir: string,
+    private readonly url: string,
+    private readonly branch: string,
+    private readonly serverId: string,
+  ) {}
+
+  private netEnv(): NodeJS.ProcessEnv {
+    return { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  }
+
+  private git(args: string[], net = false) {
+    return this.exec("git", args, {
+      cwd: this.dir,
+      timeoutMs: net ? NET_TIMEOUT_MS : LOCAL_TIMEOUT_MS,
+      ...(net ? { env: this.netEnv() } : {}),
+    });
+  }
+
+  private async ok(args: string[]): Promise<boolean> {
+    try {
+      await this.git(args);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Makes the working tree exactly equal to origin/<branch> (discarding local changes). */
+  async sync(): Promise<void> {
+    if (existsSync(this.dir) && readdirSync(this.dir).length > 0) {
+      if (!existsSync(`${this.dir}/.git`)) {
+        throw new Error(`${this.dir} exists and is not a git repository; refusing to use it`);
+      }
+      let origin = "";
+      try {
+        origin = (await this.git(["remote", "get-url", "origin"])).stdout.trim();
+      } catch {
+        // no origin: handled below
+      }
+      if (origin !== this.url) {
+        throw new Error(
+          `${this.dir} is a git repository whose origin is "${origin}", expected "${this.url}"; refusing to use it`,
+        );
+      }
+    } else {
+      mkdirSync(dirname(this.dir), { recursive: true });
+      await this.exec("git", ["clone", this.url, this.dir], {
+        timeoutMs: NET_TIMEOUT_MS,
+        env: this.netEnv(),
+      });
+    }
+
+    await this.git(["fetch", "origin"], true);
+    const remoteRef = `refs/remotes/origin/${this.branch}`;
+    if (await this.ok(["rev-parse", "--verify", "--quiet", remoteRef])) {
+      await this.git(["checkout", "-f", "-B", this.branch, `origin/${this.branch}`]);
+      await this.git(["reset", "--hard", `origin/${this.branch}`]);
+      await this.git(["clean", "-fd"]);
+    } else if (await this.ok(["rev-parse", "--verify", "--quiet", `refs/heads/${this.branch}`])) {
+      // empty remote with local unpushed commits: keep them, drop working changes
+      await this.git(["checkout", "-f", this.branch]);
+      await this.git(["reset", "--hard", "HEAD"]);
+      await this.git(["clean", "-fd"]);
+    } else {
+      // empty remote: clean orphan branch
+      await this.git(["checkout", "--orphan", this.branch]);
+      await this.ok(["rm", "-rf", "--cached", "."]);
+      await this.git(["clean", "-fd"]);
+    }
+  }
+
+  /** Stages everything and commits. Returns false when there is nothing to commit. */
+  async commitAll(message: string): Promise<boolean> {
+    await this.git(["add", "-A"]);
+    const { stdout } = await this.git(["status", "--porcelain"]);
+    if (stdout.trim() === "") return false;
+    await this.git([
+      "-c",
+      "user.name=paseo-sync",
+      "-c",
+      `user.email=paseo-sync@${this.serverId}.local`,
+      "commit",
+      "-m",
+      message,
+    ]);
+    return true;
+  }
+
+  async push(): Promise<"ok" | "rejected"> {
+    try {
+      await this.git(["push", "origin", `HEAD:${this.branch}`], true);
+      return "ok";
+    } catch (e) {
+      const err = e as Error & { stderr?: string };
+      if (REJECTED_RE.test(err.stderr ?? err.message)) return "rejected";
+      throw e;
+    }
+  }
+}

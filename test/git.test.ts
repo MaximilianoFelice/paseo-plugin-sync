@@ -1,0 +1,108 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { realExec, type Exec } from "../server/exec";
+import { GitRepo } from "../server/git";
+
+const exec: Exec = (cmd, args, opts = {}) =>
+  realExec(cmd, args, {
+    timeoutMs: 30_000,
+    ...opts,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      ...opts.env,
+    },
+  });
+
+let root: string;
+let remote: string;
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "paseo-git-"));
+  remote = join(root, "remote.git");
+  await exec("git", ["init", "--bare", "-b", "main", remote]);
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const mk = (name: string) => new GitRepo(exec, join(root, name), remote, "main", "srv");
+
+describe("GitRepo", () => {
+  it("empty remote: sync, commit and push creates main", async () => {
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    expect(await a.commitAll("first")).toBe(true);
+    expect(await a.push()).toBe("ok");
+    const { stdout } = await exec("git", ["--git-dir", remote, "rev-parse", "--verify", "main"]);
+    expect(stdout.trim()).toMatch(/^[0-9a-f]{40}$/);
+    const log = await exec("git", ["--git-dir", remote, "log", "-1", "--format=%an <%ae>"]);
+    expect(log.stdout.trim()).toBe("paseo-sync <paseo-sync@srv.local>");
+  });
+
+  it("commitAll without changes returns false", async () => {
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    await a.commitAll("first");
+    expect(await a.commitAll("again")).toBe(false);
+  });
+
+  it("non-fast-forward push is rejected; sync + recommit then ok", async () => {
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    await a.commitAll("first");
+    await a.push();
+    const b = mk("b");
+    await b.sync();
+    expect(readFileSync(join(root, "b", "f.txt"), "utf8")).toBe("1");
+    writeFileSync(join(root, "a", "f.txt"), "from-a");
+    await a.commitAll("a2");
+    writeFileSync(join(root, "b", "f.txt"), "from-b");
+    await b.commitAll("b2");
+    expect(await a.push()).toBe("ok");
+    expect(await b.push()).toBe("rejected");
+    await b.sync();
+    expect(readFileSync(join(root, "b", "f.txt"), "utf8")).toBe("from-a");
+    writeFileSync(join(root, "b", "g.txt"), "g");
+    expect(await b.commitAll("b3")).toBe(true);
+    expect(await b.push()).toBe("ok");
+  });
+
+  it("sync discards local changes and untracked files", async () => {
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    await a.commitAll("first");
+    await a.push();
+    writeFileSync(join(root, "a", "f.txt"), "dirty");
+    writeFileSync(join(root, "a", "junk.txt"), "x");
+    await a.sync();
+    expect(readFileSync(join(root, "a", "f.txt"), "utf8")).toBe("1");
+    expect(existsSync(join(root, "a", "junk.txt"))).toBe(false);
+  });
+
+  it("non-rejection push failure throws", async () => {
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    await a.commitAll("first");
+    rmSync(remote, { recursive: true, force: true });
+    await expect(a.push()).rejects.toThrow();
+  });
+
+  it("refuses to sync into an unrelated directory", async () => {
+    const dir = join(root, "other");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "precious.txt"), "keep");
+    await expect(new GitRepo(exec, dir, remote, "main", "srv").sync()).rejects.toThrow();
+    expect(readFileSync(join(dir, "precious.txt"), "utf8")).toBe("keep");
+
+    await exec("git", ["init", dir]);
+    await exec("git", ["remote", "add", "origin", join(root, "elsewhere.git")], { cwd: dir });
+    await expect(new GitRepo(exec, dir, remote, "main", "srv").sync()).rejects.toThrow(/origin/);
+    expect(readFileSync(join(dir, "precious.txt"), "utf8")).toBe("keep");
+  });
+});
