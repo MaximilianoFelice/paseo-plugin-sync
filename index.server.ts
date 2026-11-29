@@ -7,7 +7,7 @@ import { runCycle } from "./server/cycle";
 import { readServerId, resolvePaseoHome } from "./server/env";
 import { realExec } from "./server/exec";
 import { GitRepo } from "./server/git";
-import { intervalMsFor, serialize, startScheduler, type Scheduler } from "./server/scheduler";
+import { FIRST_RUN_DELAY_MS, intervalMsFor, serialize, startScheduler, type Scheduler } from "./server/scheduler";
 import { readHosts, redact, sanitize, scrubView, StatusStore, type StatusView } from "./server/status";
 import { runNowRpc, statusRpc } from "./shared/rpc";
 import { syncSettings, type SyncSettings } from "./shared/settings";
@@ -40,6 +40,7 @@ function start(home: string, s: SyncSettings, status: StatusStore): Running {
     intervalMs,
     watchDir: join(home, "plugin-settings"),
     debounceMs: DEBOUNCE_MS,
+    initialDelayMs: FIRST_RUN_DELAY_MS,
     log,
     run: () => cycleLock(async () => {
       // Queued behind another scheduler's cycle and stopped meanwhile: these settings are stale.
@@ -80,8 +81,9 @@ function start(home: string, s: SyncSettings, status: StatusStore): Running {
   };
 }
 
-/** Next interval tick of a scheduler started at `startedAt` (ms). */
+/** Next run of a scheduler started at `startedAt` (ms): the delayed first run, then interval ticks. */
 function nextTick(startedAt: number, intervalMs: number, now: number): Date {
+  if (now < startedAt + FIRST_RUN_DELAY_MS) return new Date(startedAt + FIRST_RUN_DELAY_MS);
   const elapsed = Math.max(0, now - startedAt);
   return new Date(startedAt + (Math.floor(elapsed / intervalMs) + 1) * intervalMs);
 }

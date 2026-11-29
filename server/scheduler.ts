@@ -16,6 +16,8 @@ export type SchedulerOptions = {
   intervalMs: number;
   watchDir: string;
   debounceMs: number;
+  /** Delay of the first run after start (default FIRST_RUN_DELAY_MS). */
+  initialDelayMs?: number;
   timers?: Timers;
   watch?: WatchFn;
   log?: (m: string) => void;
@@ -27,6 +29,9 @@ const realTimers = (): Timers => ({
   setInterval: (fn, ms) => globalThis.setInterval(fn, ms),
   clearInterval: (h) => globalThis.clearInterval(h as ReturnType<typeof globalThis.setInterval>),
 });
+
+/** Default delay of the first run after start: lets the daemon finish starting before `paseo plugin ls`. */
+export const FIRST_RUN_DELAY_MS = 30_000;
 
 /** Largest delay setInterval/setTimeout accept; Node clamps anything larger to 1 ms. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -73,7 +78,7 @@ export type Scheduler = {
   runNow(): void;
 };
 
-/** Runs at start, every intervalMs, and debounceMs after the last watch event. Never overlaps runs. */
+/** Runs initialDelayMs after start, every intervalMs (from start), and debounceMs after the last watch event. Never overlaps runs. */
 export function startScheduler(o: SchedulerOptions): Scheduler {
   const t = o.timers ?? realTimers();
   const log = o.log ?? console.log;
@@ -81,9 +86,15 @@ export function startScheduler(o: SchedulerOptions): Scheduler {
   let running = false;
   let pending = false;
   let debounce: unknown = undefined;
+  let first: unknown = undefined;
 
   const trigger = (): void => {
     if (stopped) return;
+    // Any run (interval, watch, runNow) counts as the first one.
+    if (first !== undefined) {
+      t.clearTimeout(first);
+      first = undefined;
+    }
     if (running) {
       pending = true;
       return;
@@ -115,7 +126,12 @@ export function startScheduler(o: SchedulerOptions): Scheduler {
 
   const watcher = (o.watch ?? ((d, cb) => defaultWatch(d, cb, log)))(o.watchDir, onEvent);
   const interval = t.setInterval(trigger, o.intervalMs);
-  trigger();
+  const delay = o.initialDelayMs ?? FIRST_RUN_DELAY_MS;
+  if (delay <= 0) trigger();
+  else first = t.setTimeout(() => {
+    first = undefined;
+    trigger();
+  }, delay);
 
   const stop = (): void => {
     if (stopped) return;
@@ -125,6 +141,8 @@ export function startScheduler(o: SchedulerOptions): Scheduler {
     t.clearInterval(interval);
     if (debounce !== undefined) t.clearTimeout(debounce);
     debounce = undefined;
+    if (first !== undefined) t.clearTimeout(first);
+    first = undefined;
     watcher?.close();
   };
   return { stop, runNow: trigger };

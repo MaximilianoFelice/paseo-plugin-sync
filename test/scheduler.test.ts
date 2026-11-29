@@ -18,7 +18,7 @@ describe("startScheduler", () => {
   it("runs once at start and then every intervalMs", async () => {
     const run = vi.fn(async () => {});
     const { watch } = fakeWatch();
-    const { stop } = startScheduler({ run, intervalMs: 60_000, watchDir: "/w", debounceMs: 10_000, watch });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 60_000, watchDir: "/w", debounceMs: 10_000, watch });
     await vi.advanceTimersByTimeAsync(0);
     expect(run).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -31,7 +31,7 @@ describe("startScheduler", () => {
   it("three watch events within 2s trigger a single run after the debounce", async () => {
     const run = vi.fn(async () => {});
     const { state, watch } = fakeWatch();
-    const { stop } = startScheduler({ run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch });
     await vi.advanceTimersByTimeAsync(0);
     expect(state.dir).toBe("/w");
     expect(run).toHaveBeenCalledTimes(1);
@@ -59,7 +59,7 @@ describe("startScheduler", () => {
       return new Promise<void>((r) => { release = () => { active--; r(); }; });
     });
     const { state, watch } = fakeWatch();
-    const { stop } = startScheduler({ run, intervalMs: 5_000, watchDir: "/w", debounceMs: 1_000, watch });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 5_000, watchDir: "/w", debounceMs: 1_000, watch });
     await vi.advanceTimersByTimeAsync(0);
     expect(run).toHaveBeenCalledTimes(1);
     // interval fires twice and a debounced watch event fires while the first run is still going
@@ -79,7 +79,7 @@ describe("startScheduler", () => {
   it("keeps running after run rejects", async () => {
     const run = vi.fn(async () => { throw new Error("boom"); });
     const { watch } = fakeWatch();
-    const { stop } = startScheduler({ run, intervalMs: 1_000, watchDir: "/w", debounceMs: 100, watch, log: () => {} });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 1_000, watchDir: "/w", debounceMs: 100, watch, log: () => {} });
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(run).toHaveBeenCalledTimes(2);
@@ -89,7 +89,7 @@ describe("startScheduler", () => {
   it("cleanup cancels interval, debounce timer and watcher", async () => {
     const run = vi.fn(async () => {});
     const { state, watch } = fakeWatch();
-    const { stop } = startScheduler({ run, intervalMs: 1_000, watchDir: "/w", debounceMs: 500, watch });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 1_000, watchDir: "/w", debounceMs: 500, watch });
     await vi.advanceTimersByTimeAsync(0);
     expect(run).toHaveBeenCalledTimes(1);
     state.onEvent();
@@ -105,7 +105,7 @@ describe("startScheduler", () => {
     let release: () => void = () => {};
     const run = vi.fn(() => new Promise<void>((r) => { release = r; }));
     const { watch } = fakeWatch();
-    const { stop } = startScheduler({ run, intervalMs: 1_000, watchDir: "/w", debounceMs: 500, watch });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 1_000, watchDir: "/w", debounceMs: 500, watch });
     await vi.advanceTimersByTimeAsync(1_000);
     stop();
     release();
@@ -115,10 +115,54 @@ describe("startScheduler", () => {
 
   it("without a watcher (watch returns null) still runs on the interval", async () => {
     const run = vi.fn(async () => {});
-    const { stop } = startScheduler({ run, intervalMs: 1_000, watchDir: "/missing", debounceMs: 500, watch: () => null });
+    const { stop } = startScheduler({ initialDelayMs: 0, run, intervalMs: 1_000, watchDir: "/missing", debounceMs: 500, watch: () => null });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(run).toHaveBeenCalledTimes(3);
     stop();
+  });
+});
+
+describe("startScheduler first run delay", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("by default the first run is 30s after start, then every intervalMs from start", async () => {
+    const { FIRST_RUN_DELAY_MS } = await import("../server/scheduler");
+    expect(FIRST_RUN_DELAY_MS).toBe(30_000);
+    const run = vi.fn(async () => {});
+    const { state, watch } = fakeWatch();
+    const { stop } = startScheduler({ run, intervalMs: 60_000, watchDir: "/w", debounceMs: 10_000, watch });
+    expect(state.dir).toBe("/w"); // watching starts immediately
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(run).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000); // t = 60s: interval tick
+    expect(run).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(run).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("a run triggered before the delay (runNow/watch) replaces the delayed first run", async () => {
+    const run = vi.fn(async () => {});
+    const s = startScheduler({ run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.runNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(run).toHaveBeenCalledTimes(1);
+    s.stop();
+  });
+
+  it("stop before the first run cancels it", async () => {
+    const run = vi.fn(async () => {});
+    const s = startScheduler({ run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
+    s.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(run).toHaveBeenCalledTimes(0);
   });
 });
 
@@ -128,7 +172,7 @@ describe("startScheduler runNow", () => {
 
   it("triggers an immediate run", async () => {
     const run = vi.fn(async () => {});
-    const s = startScheduler({ run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
+    const s = startScheduler({ initialDelayMs: 0, run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
     await vi.advanceTimersByTimeAsync(0);
     expect(run).toHaveBeenCalledTimes(1);
     s.runNow();
@@ -146,7 +190,7 @@ describe("startScheduler runNow", () => {
       maxActive = Math.max(maxActive, active);
       return new Promise<void>((r) => { release = () => { active--; r(); }; });
     });
-    const s = startScheduler({ run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
+    const s = startScheduler({ initialDelayMs: 0, run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
     await vi.advanceTimersByTimeAsync(0);
     expect(run).toHaveBeenCalledTimes(1);
     s.runNow();
@@ -166,7 +210,7 @@ describe("startScheduler runNow", () => {
 
   it("does nothing after stop", async () => {
     const run = vi.fn(async () => {});
-    const s = startScheduler({ run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
+    const s = startScheduler({ initialDelayMs: 0, run, intervalMs: 3_600_000, watchDir: "/w", debounceMs: 10_000, watch: () => null });
     await vi.advanceTimersByTimeAsync(0);
     s.stop();
     s.runNow();
@@ -202,12 +246,12 @@ describe("serialize (single-flight across schedulers)", () => {
       active--; events.push("B:end");
     }));
     const logs: string[] = [];
-    const { stop: stopA } = startScheduler({ run: runA, intervalMs: 60_000, watchDir: "/w", debounceMs: 1_000, watch: () => null, log: (m) => logs.push(m) });
+    const { stop: stopA } = startScheduler({ initialDelayMs: 0, run: runA, intervalMs: 60_000, watchDir: "/w", debounceMs: 1_000, watch: () => null, log: (m) => logs.push(m) });
     await vi.advanceTimersByTimeAsync(0);
     expect(events).toEqual(["A:start"]);
     stopA();
     expect(logs.some((l) => l.includes("stop requested; finishing current cycle"))).toBe(true);
-    const { stop: stopB } = startScheduler({ run: runB, intervalMs: 60_000, watchDir: "/w", debounceMs: 1_000, watch: () => null, log: () => {} });
+    const { stop: stopB } = startScheduler({ initialDelayMs: 0, run: runB, intervalMs: 60_000, watchDir: "/w", debounceMs: 1_000, watch: () => null, log: () => {} });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(events).toEqual(["A:start"]);
     releaseA();
