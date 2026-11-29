@@ -46,6 +46,12 @@ const heartbeatBody = (h: Partial<Heartbeat>) =>
     ...(h.lastError ? { lastError: h.lastError } : {}),
   });
 
+/**
+ * Stable summary of an error for the heartbeat: its first non-empty line, trimmed, at most 200
+ * chars, so the same failure doesn't rewrite (and commit) the heartbeat every cycle.
+ */
+const firstLine = (msg: string) => (msg.split(/\r?\n/).find((l) => l.trim() !== "") ?? "").trim().slice(0, 200);
+
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Plugin ids whose entry in the plan differs from what the repo already has. */
@@ -224,22 +230,20 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
         return { status: "dry-run", actions };
       }
 
-      const failures: string[] = [];
       const stamp = at.toISOString().replace(/[:.]/g, "-") + (attempt > 1 ? `-try${attempt}` : "");
-      const { failed } = await applyActions({
+      const { failed, errors } = await applyActions({
         actions: plan.actions,
         cli: d.cli,
         home: d.home,
         repoDir,
         stamp,
-        log: (m) => {
-          if (m.startsWith("FAILED: ")) failures.push(m.slice("FAILED: ".length));
-          log(m);
-        },
+        log,
       });
 
       let changes = await publish(repoDir, plan, local, remote, failed, log);
-      const lastError = failed.length ? failures.join("; ") || `${failed.length} action(s) failed` : undefined;
+      const lastError = failed.length
+        ? failed.map((a, i) => `${describe(a)}: ${firstLine(errors[i] ?? "")}`).join("; ")
+        : undefined;
       if (await heartbeat(repoDir, d.serverId, at, local.unreproducible, lastError)) changes++;
 
       if (await d.git.commitAll(`sync: ${d.serverId} ${changes} change(s)`)) {

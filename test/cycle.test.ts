@@ -476,4 +476,22 @@ describe("runCycle", { timeout: 60_000 }, () => {
     expect(await cycle(B)).toMatchObject({ status: "ok", actions: 0 });
     expect(await cycle(A)).toMatchObject({ status: "ok", actions: 0 });
   });
+
+  it("identical failures don't rewrite the heartbeat: lastError is type + id + first line (<=200 chars)", async () => {
+    await seeded();
+    const C = host("c");
+    const realAdd = C.cli.add.bind(C.cli);
+    let n = 0;
+    C.cli.add = async (source: string, ref?: string) => {
+      if (source.includes("mermaid")) throw new Error(`  network down ${"x".repeat(300)}\nattempt ${++n} at ${Date.now()}\n`);
+      return realAdd(source, ref);
+    };
+    expect(await cycle(C)).toMatchObject({ status: "ok" });
+    const hb = JSON.parse(await remoteFile("hosts/srv-c.json"));
+    expect(hb.lastError).toBe(`install mermaid: ${`network down ${"x".repeat(300)}`.slice(0, 200)}`);
+    const head = await remoteHead();
+    expect(await cycle(C)).toMatchObject({ status: "ok" });
+    expect(n).toBe(2);
+    expect(await remoteHead()).toBe(head);
+  });
 });

@@ -32,11 +32,15 @@ function describe(a: Action): string {
   }
 }
 
-export async function applyActions(a: Args): Promise<{ failed: Action[] }> {
+/** `errors[i]` is the error message of `failed[i]`. */
+export type ApplyResult = { failed: Action[]; errors: string[] };
+
+export async function applyActions(a: Args): Promise<ApplyResult> {
   const { cli, home, repoDir, stamp, log } = a;
   const settingsRoot = join(home, "plugin-settings");
   const backupRoot = join(home, "plugin-sync", "backups", stamp);
   const failed: Action[] = [];
+  const errors: string[] = [];
   const settingsOk = new Set<string>();
   const removedOk = new Set<string>();
 
@@ -135,8 +139,10 @@ export async function applyActions(a: Args): Promise<{ failed: Action[] }> {
       await applyOne(act);
       log(`ok: ${describe(act)}`);
     } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
       failed.push(act);
-      log(`FAILED: ${describe(act)}: ${(e as Error)?.message ?? e}`);
+      errors.push(msg);
+      log(`FAILED: ${describe(act)}: ${msg}`);
     }
   }
 
@@ -149,5 +155,5 @@ export async function applyActions(a: Args): Promise<{ failed: Action[] }> {
       log(`reload ${id} failed (settings kept): ${(e as Error)?.message ?? e}`);
     }
   }
-  return { failed };
+  return { failed, errors };
 }
