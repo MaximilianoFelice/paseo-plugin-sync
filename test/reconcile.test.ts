@@ -304,6 +304,57 @@ describe("reconcile", () => {
     expect(finalizeSnapshot(plan3, plan3.actions).settings[GROUPS]).toBe("g1");
   });
 
+  it("partial plugin failure retries only the failed part and publishes nothing stale", () => {
+    const v1 = npm("p", "1", true);
+    const v2off = npm("p", "2", false);
+    const r = remote({ p: live(v2off, "2026-11-29T11:00:00.000Z") });
+    const start = inv({ p: v1 });
+    const plan = reconcile({ snapshot: { plugins: { p: v1 }, settings: {} }, local: start, remote: r, now: NOW, serverId: ME });
+    expect(plan.actions).toEqual([
+      { type: "update", id: "p", plugin: v2off },
+      { type: "setEnabled", id: "p", enabled: false },
+    ]);
+
+    // (a) update fails, setEnabled succeeds → local {rev 1, disabled}.
+    const snapA = finalizeSnapshot(plan, [plan.actions[0]]);
+    expect(snapA.plugins.p).toEqual(npm("p", "1", false));
+    const nextA = reconcile({ snapshot: snapA, local: inv({ p: npm("p", "1", false) }), remote: r, now: "2026-11-29T12:10:00.000Z", serverId: ME });
+    expect(nextA.actions).toEqual([{ type: "update", id: "p", plugin: v2off }]);
+    expect(nextA.plugins.plugins.p).toEqual(r.plugins.plugins.p);
+    expect(nextA.changed).toBe(false);
+
+    // (b) setEnabled fails, update succeeds → local {rev 2, enabled}.
+    const snapB = finalizeSnapshot(plan, [plan.actions[1]]);
+    expect(snapB.plugins.p).toEqual(npm("p", "2", true));
+    const nextB = reconcile({ snapshot: snapB, local: inv({ p: npm("p", "2", true) }), remote: r, now: "2026-11-29T12:10:00.000Z", serverId: ME });
+    expect(nextB.actions).toEqual([{ type: "setEnabled", id: "p", enabled: false }]);
+    expect(nextB.plugins.plugins.p).toEqual(r.plugins.plugins.p);
+    expect(nextB.changed).toBe(false);
+  });
+
+  it("first boot applies remote deletions", () => {
+    const plan = reconcile({
+      snapshot: null,
+      local: inv({ mermaid: MERMAID }, { "mermaid/theme.json": doc("t1"), [GROUPS]: doc("g1") }),
+      remote: remote(
+        { mermaid: tomb(NOW) },
+        { "mermaid/theme.json": { deleted: true, updatedAt: NOW, updatedBy: OTHER }, [GROUPS]: { deleted: true, updatedAt: NOW, updatedBy: OTHER } },
+      ),
+      now: NOW,
+      serverId: ME,
+    });
+    expect(plan.actions).toEqual([
+      { type: "deleteSettings", key: "mermaid/theme.json" },
+      { type: "deleteSettings", key: GROUPS },
+      { type: "remove", id: "mermaid" },
+    ]);
+    expect(plan.plugins.plugins.mermaid).toEqual(tomb(NOW));
+    expect(plan.publish).toEqual([]);
+    expect(plan.unpublish).toEqual([]);
+    expect(plan.changed).toBe(false);
+    expect(plan.nextSnapshot).toEqual({ plugins: {}, settings: {} });
+  });
+
   it("self is ignored", () => {
     const self = npm("paseo-sync", "9.9.9");
     const plan = reconcile({

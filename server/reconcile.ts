@@ -125,10 +125,10 @@ export function reconcile(i: ReconcileInput): Plan {
       // is republished instead (see below).
       remoteChanged = R !== undefined && !samePlugin(RL, S);
     } else {
-      // First boot: never publish absences, and a remote tombstone does not remove a plugin
-      // this host has (a host without snapshot never cascade-deletes); it re-adds it.
-      localChanged = L !== undefined && RL === undefined;
-      remoteChanged = RL !== undefined && !samePlugin(RL, L);
+      // First boot: never publish absences; only add what the repo lacks entirely. Everything in
+      // the repo is applied, including tombstones (a repo deletion is not a local absence).
+      localChanged = L !== undefined && R === undefined;
+      remoteChanged = R !== undefined && !samePlugin(RL, L);
     }
 
     let useLocal: boolean;
@@ -218,8 +218,8 @@ export function reconcile(i: ReconcileInput): Plan {
       localChanged = L !== S;
       remoteChanged = R !== undefined && RH !== S;
     } else {
-      localChanged = L !== undefined && RH === undefined;
-      remoteChanged = RH !== undefined && RH !== L;
+      localChanged = L !== undefined && R === undefined;
+      remoteChanged = R !== undefined && RH !== L;
     }
     const localAt = Ldoc ? new Date(Ldoc.mtimeMs).toISOString() : now;
 
@@ -278,7 +278,12 @@ export function finalizeSnapshot(plan: Plan, failed: Action[]): Snapshot {
       else out.settings[a.key] = v;
     } else {
       const v = plan.base.plugins[a.id];
-      if (v === undefined) delete out.plugins[a.id];
+      const cur = out.plugins[a.id];
+      // update / setEnabled restore only their own fields, so a partial success is kept and only
+      // the failed part looks "remote differs, local unchanged" next cycle.
+      if (a.type === "update" && v && cur) out.plugins[a.id] = { ...cur, source: v.source, revision: v.revision };
+      else if (a.type === "setEnabled" && v && cur) out.plugins[a.id] = { ...cur, enabled: v.enabled };
+      else if (v === undefined) delete out.plugins[a.id];
       else out.plugins[a.id] = v;
     }
   }
