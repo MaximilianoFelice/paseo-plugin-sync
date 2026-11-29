@@ -216,12 +216,35 @@
 - [ ] **Step 1: Tests** del scheduler con timers y watcher falsos: ejecuta al inicio; tres eventos en 2 s → un solo `run` 10 s después; un disparo durante un `run` → exactamente un `run` más al terminar; cleanup cancela timers y watcher.
 - [ ] **Step 2:** → FAIL. **Step 3:** Implementar. **Step 4:** → PASS; `npm run typecheck` sin errores. Commit `feat: settings screen, scheduler and wiring`.
 
-### Task 9: Publicar repos (pedir OK)
+### Task 8b: Pantalla de estado en Paseo
+
+Pedido de la persona: una sección propia del sync en Paseo para ver estado, configuración, etc.
+
+**Files:**
+- Create: `server/status.ts`, `shared/rpc.ts`, `client/status-screen.tsx`
+- Modify: `server/scheduler.ts` (exponer `runNow`), `index.server.ts`, `index.client.tsx`
+- Test: `test/status.test.ts`, `test/scheduler.test.ts`
+
+**Interfaces:**
+- `startScheduler` pasa a devolver `{ stop(): void; runNow(): void }` (`runNow` respeta "nunca dos a la vez": si hay un run en curso, deja uno pendiente).
+- `class StatusStore { begin(at: Date): void; log(line: string): void; end(r: { status; actions; error? }, at: Date): void; setNext(at: Date | null): void; snapshot(cfg, hosts): StatusView }` — guarda el último resultado, si está corriendo, el próximo run y las líneas de log del último ciclo (máx. 200).
+- `type StatusView = { running: boolean; lastRun?: { startedAt: string; finishedAt: string; status: "ok" | "dry-run" | "error"; actions: number; error?: string }; nextRunAt?: string; lastLog: string[]; config: { repo: string; branch: string; intervalMinutes: number; dryRun: boolean; paused: boolean; active: boolean; inactiveReason?: string }; serverId: string; hosts: { serverId: string; updatedAt?: string; lastError?: string; unreproducible: Record<string, string> }[] }`.
+- `readHosts(repoDir: string): Promise<StatusView["hosts"]>` — lee `hosts/*.json` del checkout (ausente o inválido → se omite).
+- `shared/rpc.ts`: contratos RPC del plugin (usar la API de `@getpaseo/plugin`, ver `rpc.d.ts`): `status` (sin input → `StatusView`) y `runNow` (sin input → `{ started: boolean; reason?: string }`; `false` si el sync está inactivo).
+- `client/status-screen.tsx`: `client.addScreen({ id: "status", title: "Paseo Sync", Component })` y un ítem de sidebar que la abre (patrón `addSidebarHeaderItem` + `SidebarRow` del scaffold de `paseo plugin init`). Secciones: Estado, Último plan (las líneas de log del último ciclo), Hosts, Configuración (valores + acceso a la pantalla de settings), botón "Sincronizar ahora". Refresca el estado cada 5 s mientras está abierta.
+
+- [ ] **Step 1: Tests:** `StatusStore` (begin → running true; end → lastRun con tiempos y running false; log acotado a 200 y reiniciado en cada begin); `readHosts` con un dir con dos heartbeats válidos y uno corrupto → 2; `runNow` del scheduler: dispara un run inmediato; durante un run deja exactamente uno pendiente; después de `stop` no hace nada.
+- [ ] **Step 2:** → FAIL. **Step 3:** Implementar. **Step 4:** → PASS; typecheck sin errores. Commit `feat: status screen`.
+
+### Task 9: Publicar repos y CI (autorizado por la persona)
 
 - [ ] **Step 1:** Con OK de la persona, crear con el MCP de GitHub `paseo-plugin-sync` (público) y `paseo-sync-state` (privado, vacío). `README.md` corto y `OVERVIEW.md` (qué hace, que corre sin sandbox, que guarda todos los settings en el repo de sync).
 - [ ] **Step 2:** `git remote add origin <url>`; push de `main`; tag `v0.1.0` y push del tag. Si el push falla por auth, parar y explicar; no cambiar a HTTPS ni tocar claves.
+- [ ] **Step 3:** CI en `.github/workflows/ci.yml`: en push y PR, `npm ci`, `npm run typecheck`, `npm test` con la versión de node de `mise.toml`. En tags `v*`, además, crear un GitHub Release con las notas del tag.
 
-### Task 10: Alta en Windows y WSL (pedir OK en cada host)
+### Task 10: Alta en Windows y WSL (la instala la persona)
+
+La persona hace las instalaciones. El controlador prepara las instrucciones exactas, verifica en solo lectura (`plugin ls`, `plugin logs`, el repo de sync) y revisa el plan del modo prueba con ella.
 
 Para cada host, en orden **Windows** (`--host localhost:6767`) y después **WSL**:
 
