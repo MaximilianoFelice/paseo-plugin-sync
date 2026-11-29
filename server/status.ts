@@ -36,6 +36,40 @@ export function redact(url: string): string {
   return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]+@/i, "$1***@");
 }
 
+/** `scheme://userinfo@` anywhere in text (userinfo: no whitespace, slash, @ or quotes). */
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^@/\s'"`<>]+@/gi;
+
+/**
+ * Makes text safe to show in the client: each non-empty `secrets` literal (e.g. the configured
+ * repo URL) becomes its redacted form, then any URL userinfo left in the text is masked.
+ */
+export function sanitize(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret.trim() !== "") out = out.split(secret).join(redact(secret));
+  }
+  return out.replace(URL_USERINFO, "$1***@");
+}
+
+/** Applies `sanitize` (with `repo` as the secret) to every free-text string of a StatusView. */
+export function scrubView(v: StatusView, repo: string): StatusView {
+  const s = (t: string) => sanitize(t, [repo, repo.trim()]);
+  const { inactiveReason, ...config } = v.config;
+  return {
+    ...v,
+    ...(v.lastRun
+      ? { lastRun: { ...v.lastRun, ...(v.lastRun.error !== undefined ? { error: s(v.lastRun.error) } : {}) } }
+      : {}),
+    lastLog: v.lastLog.map(s),
+    config: { ...config, repo: s(config.repo), ...(inactiveReason !== undefined ? { inactiveReason: s(inactiveReason) } : {}) },
+    hosts: v.hosts.map((h) => ({
+      ...h,
+      ...(h.lastError !== undefined ? { lastError: s(h.lastError) } : {}),
+      unreproducible: Object.fromEntries(Object.entries(h.unreproducible).map(([k, why]) => [k, s(why)])),
+    })),
+  };
+}
+
 /** In-memory status of this daemon's sync: last cycle result, its log, running flag, next run. */
 export class StatusStore {
   private running = false;

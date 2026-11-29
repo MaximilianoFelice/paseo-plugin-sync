@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readHosts, StatusStore, type StatusConfig } from "../server/status";
+import { readHosts, sanitize, scrubView, StatusStore, type StatusConfig } from "../server/status";
 
 const cfg: StatusConfig = {
   serverId: "srv-a",
@@ -109,5 +109,37 @@ describe("readHosts", () => {
   it("returns [] when the checkout or hosts dir is missing", async () => {
     expect(await readHosts(join(dir, "nope"))).toEqual([]);
     expect(await readHosts(dir)).toEqual([]);
+  });
+});
+
+describe("sanitize / scrubView", () => {
+  const repo = "https://user:token@github.com/x/y.git";
+
+  it("strips URL userinfo anywhere in a git error line", () => {
+    const line = "fatal: unable to access 'https://user:token@github.com/x/y.git/': Could not resolve host";
+    const out = sanitize(line, []);
+    expect(out).toBe("fatal: unable to access 'https://***@github.com/x/y.git/': Could not resolve host");
+    expect(out).not.toContain("token");
+  });
+
+  it("replaces the configured repo literal in a log line", () => {
+    const secretRepo = "https://oauth2:ghp_SECRET123@github.com/me/r.git";
+    const out = sanitize(`[paseo-sync] push to ${secretRepo} rejected`, [secretRepo]);
+    expect(out).toBe("[paseo-sync] push to https://***@github.com/me/r.git rejected");
+    expect(sanitize(`cloning ${repo} failed`, [repo, ""])).toBe("cloning https://***@github.com/x/y.git failed");
+  });
+
+  it("scrubs every string of a StatusView that reaches the client", () => {
+    const s = new StatusStore();
+    s.begin(new Date(0));
+    s.log(`git clone ${repo} failed`);
+    s.end({ status: "error", actions: 0, error: `push ${repo}: denied` }, new Date(1));
+    const view = s.snapshot(
+      { serverId: "a", config: { ...cfg.config, repo, active: false, inactiveReason: `bad ${repo}` } },
+      [{ serverId: "b", lastError: `fetch ${repo} failed`, unreproducible: { p: `from ${repo}` } }],
+    );
+    const json = JSON.stringify(scrubView(view, repo));
+    expect(json).not.toContain("token");
+    expect(json).toContain("https://***@github.com/x/y.git");
   });
 });

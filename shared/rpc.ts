@@ -36,14 +36,14 @@ export const statusViewSchema = z.object({
 
 /** Current sync status of this daemon. */
 export const statusRpc = defineRpc({
-  name: "status",
+  name: "sync.status",
   input: z.object({}),
   output: statusViewSchema,
 });
 
 /** Triggers a sync cycle now. `started: false` (with a reason) when the sync is inactive. */
 export const runNowRpc = defineRpc({
-  name: "runNow",
+  name: "sync.run-now",
   input: z.object({}),
   output: z.object({ started: z.boolean(), reason: z.string().optional() }),
 });

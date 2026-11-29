@@ -8,7 +8,7 @@ import { readServerId, resolvePaseoHome } from "./server/env";
 import { realExec } from "./server/exec";
 import { GitRepo } from "./server/git";
 import { intervalMsFor, serialize, startScheduler, type Scheduler } from "./server/scheduler";
-import { readHosts, redact, StatusStore, type StatusView } from "./server/status";
+import { readHosts, redact, sanitize, scrubView, StatusStore, type StatusView } from "./server/status";
 import { runNowRpc, statusRpc } from "./shared/rpc";
 import { syncSettings, type SyncSettings } from "./shared/settings";
 
@@ -26,9 +26,11 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 type Running = { scheduler: Scheduler; stop: () => void; startedAt: number; intervalMs: number };
 
 function start(home: string, s: SyncSettings, status: StatusStore): Running {
+  /** Everything stored for the status screen is sanitized against this run's repo URL. */
+  const clean = (t: string) => sanitize(t, [s.repo, s.repo.trim()]);
   const log = (m: string) => {
     console.log(m);
-    status.log(m);
+    status.log(clean(m));
   };
   const cli = new PaseoCli(realExec, s.paseoBin, home);
   let serverId: string | undefined;
@@ -49,8 +51,8 @@ function start(home: string, s: SyncSettings, status: StatusStore): Running {
         const error = `cannot read server-id: ${(e as Error).message}`;
         const line = `${PREFIX} cycle error actions=0 error=${error}`;
         console.error(line);
-        status.log(line);
-        status.end({ status: "error", actions: 0, error }, new Date());
+        status.log(clean(line));
+        status.end({ status: "error", actions: 0, error: clean(error) }, new Date());
         return;
       }
       const git = new GitRepo(realExec, join(home, "plugin-sync", "state"), s.repo.trim(), s.branch, serverId);
@@ -63,8 +65,8 @@ function start(home: string, s: SyncSettings, status: StatusStore): Running {
       const line = `${PREFIX} cycle ${r.status} actions=${r.actions}${r.error ? ` error=${r.error}` : ""}`;
       if (r.status === "error") console.error(line);
       else console.log(line);
-      status.log(line);
-      status.end(r, new Date());
+      status.log(clean(line));
+      status.end(r.error !== undefined ? { ...r, error: clean(r.error) } : r, new Date());
     }),
   });
   return {
@@ -148,7 +150,8 @@ export default function contribute(server: PluginServerContext) {
       active: running !== null,
       ...(inactiveReason ? { inactiveReason } : {}),
     };
-    return status.snapshot({ config, serverId }, await readHosts(repoDir));
+    // Scrub again on the way out: hosts' lastError and inactiveReason never went through `clean`.
+    return scrubView(status.snapshot({ config, serverId }, await readHosts(repoDir)), current.repo);
   });
 
   server.handle(runNowRpc, () => {
