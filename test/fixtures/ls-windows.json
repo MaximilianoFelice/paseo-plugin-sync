@@ -1,0 +1,173 @@
+[
+  {
+    "id": "better-paseo",
+    "path": "C:\\Users\\user\\.paseo\\plugins\\better-paseo\\539e8018-b36a-4092-96cb-afef3f1e0700\\checkout",
+    "enabled": true,
+    "status": "running",
+    "name": "Better Paseo",
+    "description": "Every agent on one board across your phone, pad, and desktop, with a clearer, faster chat timeline.",
+    "icon": "assets/icon.png",
+    "media": [
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/better-paseo-promo-v14-tasks-web.mp4",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--tasks-board-light.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--02-tasks-board.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--04-phone.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--05-ipad.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/better-paseo-promo-v14-timeline-web.mp4",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--hero-cover.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--images--timeline-light.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--03-timeline.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--06-tool-icons.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--07-hover-preview.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--08-tables.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--09-card-menu.png",
+      "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/media--assets--listing--10-settings.png"
+    ],
+    "installation": {
+      "identity": {
+        "kind": "git",
+        "registry": {
+          "url": "https://plugins.paseo.sh",
+          "id": "roundreddot/better-paseo"
+        },
+        "remote": "https://github.com/RoundRedDot/better-paseo.git",
+        "pluginPath": "."
+      },
+      "currentRevision": "cf97c28f093e7ebf860ab0655456e53abac60f74"
+    },
+    "source": "git",
+    "remote": "https://github.com/RoundRedDot/better-paseo.git",
+    "commit": "cf97c28f093e7ebf860ab0655456e53abac60f74"
+  },
+  {
+    "id": "mermaid",
+    "path": "C:\\Users\\user\\.paseo\\plugins\\mermaid\\405201cc-4407-4722-a4a8-b4b8e2682738\\node_modules\\paseo-plugin-mermaid",
+    "enabled": true,
+    "status": "running",
+    "icon": "assets/icon.png",
+    "installation": {
+      "identity": {
+        "kind": "npm",
+        "registry": {
+          "url": "https://plugins.paseo.sh",
+          "id": "dutchakdev/mermaid"
+        },
+        "packageName": "paseo-plugin-mermaid",
+        "pluginPath": "."
+      },
+      "currentRevision": "0.5.2"
+    }
+  },
+  {
+    "id": "progress",
+    "path": "C:\\Users\\user\\.paseo\\plugins\\progress\\416b186b-dee7-477f-bb03-a05c02aaaaeb\\node_modules\\@stevecastaneda\\paseo-progress",
+    "enabled": true,
+    "status": "running",
+    "icon": "icon.png",
+    "media": [
+      "images/1-panel.png",
+      "images/2-ticket.png",
+      "images/3-question.png",
+      "images/4-pill.png",
+      "images/5-settings.png",
+      "images/6-chat-rows.png",
+      "images/7-empty-tools-note.png"
+    ],
+    "installation": {
+      "identity": {
+        "kind": "npm",
+        "registry": {
+          "url": "https://plugins.paseo.sh",
+          "id": "stevecastaneda/progress"
+        },
+        "packageName": "@stevecastaneda/paseo-progress",
+        "pluginPath": "."
+      },
+      "currentRevision": "1.17.1"
+    }
+  },
+  {
+    "id": "sidebar-plus",
+    "path": "C:\\Users\\user\\.paseo\\plugins\\sidebar-plus\\22a35387-bf29-4b5b-b4ac-17e75f350c62\\checkout",
+    "enabled": true,
+    "status": "running",
+    "name": "Sidebar+",
+    "description": "Organize sidebar projects into groups and subgroups, and see status, pull requests, and checks on every workspace.",
+    "icon": "assets/icon.png",
+    "media": [
+      "assets/00-thumbnail.png",
+      "assets/sidebar-plus-demo.mp4",
+      "assets/01-hero.png",
+      "assets/02-collapsed.png",
+      "assets/03-group-editor.png",
+      "assets/04-display-preferences.png",
+      "assets/05-group-by-status.png",
+      "assets/06-search.png",
+      "assets/07-workspace-menu.png",
+      "assets/08-labels-picker.png",
+      "assets/09-bulk-archive.png"
+    ],
+    "installation": {
+      "identity": {
+        "kind": "git",
+        "registry": {
+          "url": "https://plugins.paseo.sh",
+          "id": "finly/sidebar-plus"
+        },
+        "remote": "https://github.com/finly/paseo-sidebar-plus.git",
+        "pluginPath": "."
+      },
+      "currentRevision": "5c95921928eb4e3e7a01f23114a7fa3281bdcba6"
+    },
+    "source": "git",
+    "remote": "https://github.com/finly/paseo-sidebar-plus.git",
+    "commit": "5c95921928eb4e3e7a01f23114a7fa3281bdcba6"
+  },
+  {
+    "id": "switch-provider",
+    "path": "C:\\Users\\user\\.paseo\\plugins\\switch-provider\\64cf27df-295e-49e1-b80a-1bf4d90c9fef\\node_modules\\paseo-plugin-switch-provider",
+    "enabled": true,
+    "status": "running",
+    "name": "Switch provider",
+    "description": "Continue an agent session on another provider and model, keeping the full history.",
+    "icon": "assets/icon.png",
+    "media": [
+      "assets/screenshot-command-center.png",
+      "assets/screenshot-models.png",
+      "assets/screenshot-switched.png"
+    ],
+    "installation": {
+      "identity": {
+        "kind": "npm",
+        "registry": {
+          "url": "https://plugins.paseo.sh",
+          "id": "anh-chu/switch-provider"
+        },
+        "packageName": "paseo-plugin-switch-provider",
+        "pluginPath": "."
+      },
+      "currentRevision": "0.2.1"
+    }
+  },
+  {
+    "id": "usage-monitor",
+    "path": "C:\\Users\\user\\.paseo\\plugins\\usage-monitor\\0e1692ea-19ff-4dad-8982-9b85b8580d72\\checkout",
+    "enabled": true,
+    "status": "running",
+    "installation": {
+      "identity": {
+        "kind": "git",
+        "registry": {
+          "url": "https://plugins.paseo.sh",
+          "id": "aborakati/usage-monitor"
+        },
+        "remote": "https://github.com/ABorakati/paseo-usage-monitor.git",
+        "pluginPath": "."
+      },
+      "currentRevision": "4b9758691237dda40665c6f107b569e7292dccbc"
+    },
+    "source": "git",
+    "remote": "https://github.com/ABorakati/paseo-usage-monitor.git",
+    "commit": "4b9758691237dda40665c6f107b569e7292dccbc"
+  }
+]

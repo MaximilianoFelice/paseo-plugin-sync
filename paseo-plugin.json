@@ -1,0 +1,8 @@
+{
+  "id": "paseo-sync",
+  "name": "Paseo Sync",
+  "description": "Keeps installed plugins and their settings identical across your Paseo hosts through a private Git repository.",
+  "requirements": {
+    "paseo": ">=0.18.1"
+  }
+}
