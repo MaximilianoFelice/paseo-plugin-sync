@@ -449,4 +449,31 @@ describe("runCycle", { timeout: 60_000 }, () => {
     expect(r.error).toBeTruthy();
     expect(A.logs.some((l) => l.startsWith("[paseo-sync]"))).toBe(true);
   });
+
+  it("settings bytes round-trip verbatim (CRLF and LF) even with core.autocrlf=true", async () => {
+    const cfg = join(root, "gitconfig-crlf");
+    writeFileSync(cfg, "[core]\n\tautocrlf = true\n");
+    const crlfExec: Exec = (cmd, args, opts = {}) =>
+      exec(cmd, args, { ...opts, env: { ...opts.env, GIT_CONFIG_GLOBAL: cfg } });
+    const repoFor = (name: string) =>
+      new GitRepo(crlfExec, join(root, name, "plugin-sync", "state"), remote, "main", `srv-${name}`);
+    const A = host("a", repoFor("a"));
+    A.cli.install("mermaid");
+    const CRLF = '{\r\n  "theme": "dark"\r\n}\r\n';
+    const LF = '{\n  "theme": "light"\n}\n';
+    writeSetting(A, "mermaid/crlf.json", CRLF);
+    writeSetting(A, "mermaid/lf.json", LF);
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    expect(await remoteFile("settings/mermaid/crlf.json")).toBe(CRLF);
+    expect(await remoteFile("settings/mermaid/lf.json")).toBe(LF);
+
+    const B = host("b", repoFor("b"));
+    expect(await cycle(B)).toMatchObject({ status: "ok" });
+    expect(B.logs.filter((l) => /FAILED|mismatch/.test(l))).toEqual([]);
+    expect(readSetting(B, "mermaid/crlf.json")).toBe(CRLF);
+    expect(readSetting(B, "mermaid/lf.json")).toBe(LF);
+    // converged: nothing left to retry on either host
+    expect(await cycle(B)).toMatchObject({ status: "ok", actions: 0 });
+    expect(await cycle(A)).toMatchObject({ status: "ok", actions: 0 });
+  });
 });

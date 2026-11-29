@@ -81,7 +81,6 @@ describe("GitRepo", () => {
     expect(await a.commitAll("never pushed")).toBe(true);
     await a.sync();
     expect(existsSync(join(root, "a", "f.txt"))).toBe(false);
-    expect(await a.commitAll("nothing")).toBe(false);
     writeFileSync(join(root, "a", "g.txt"), "2");
     expect(await a.commitAll("fresh")).toBe(true);
     expect(await a.push()).toBe("ok");
@@ -176,5 +175,26 @@ describe("GitRepo", () => {
       expect(c.env?.GCM_INTERACTIVE).toBe("never");
       expect(c.env?.GIT_TERMINAL_PROMPT).toBe("0");
     }
+  });
+
+  it("core.autocrlf=true in the user's config never converts bytes; .gitattributes is seeded", async () => {
+    const cfg = join(root, "gitconfig-crlf");
+    writeFileSync(cfg, "[core]\n\tautocrlf = true\n");
+    const crlfExec = execWith(cfg);
+    const a = new GitRepo(crlfExec, join(root, "a"), remote, "main", "srv");
+    await a.sync();
+    writeFileSync(join(root, "a", "crlf.json"), '{\r\n  "a": 1\r\n}\r\n');
+    writeFileSync(join(root, "a", "lf.json"), '{\n  "a": 1\n}\n');
+    expect(await a.commitAll("first")).toBe(true);
+    expect(await a.push()).toBe("ok");
+    const blob = async (p: string) => (await exec("git", ["--git-dir", remote, "show", `main:${p}`])).stdout;
+    expect(await blob("crlf.json")).toBe('{\r\n  "a": 1\r\n}\r\n');
+    expect(await blob("lf.json")).toBe('{\n  "a": 1\n}\n');
+    expect(await blob(".gitattributes")).toBe("* -text\n");
+
+    const b = new GitRepo(crlfExec, join(root, "b"), remote, "main", "srv");
+    await b.sync();
+    expect(readFileSync(join(root, "b", "crlf.json"), "utf8")).toBe('{\r\n  "a": 1\r\n}\r\n');
+    expect(readFileSync(join(root, "b", "lf.json"), "utf8")).toBe('{\n  "a": 1\n}\n');
   });
 });

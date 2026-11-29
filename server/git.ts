@@ -1,10 +1,17 @@
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Exec } from "./exec";
 
 const NET_TIMEOUT_MS = 120_000;
 const LOCAL_TIMEOUT_MS = 30_000;
 const REJECTED_RE = /\[rejected\]|non-fast-forward|fetch first/i;
+/**
+ * Prepended to every git invocation: settings bytes must stay verbatim, whatever the user's
+ * config says (Git for Windows defaults to core.autocrlf=true).
+ */
+const NO_EOL_CONVERSION = ["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.safecrlf=false"];
+/** Committed in the sync repo as a second guard: no file is ever treated as text. */
+const GITATTRIBUTES = "* -text\n";
 
 /** Local checkout of the sync repo. Never writes git config; identity is passed per commit. */
 export class GitRepo {
@@ -22,7 +29,7 @@ export class GitRepo {
   }
 
   private git(args: string[], net = false) {
-    return this.exec("git", args, {
+    return this.exec("git", [...NO_EOL_CONVERSION, ...args], {
       cwd: this.dir,
       timeoutMs: net ? NET_TIMEOUT_MS : LOCAL_TIMEOUT_MS,
       ...(net ? { env: this.netEnv() } : {}),
@@ -57,7 +64,7 @@ export class GitRepo {
       }
     } else {
       mkdirSync(dirname(this.dir), { recursive: true });
-      await this.exec("git", ["clone", this.url, this.dir], {
+      await this.exec("git", [...NO_EOL_CONVERSION, "clone", this.url, this.dir], {
         timeoutMs: NET_TIMEOUT_MS,
         env: this.netEnv(),
       });
@@ -84,6 +91,8 @@ export class GitRepo {
 
   /** Stages everything and commits. Returns false when there is nothing to commit. */
   async commitAll(message: string): Promise<boolean> {
+    const attrs = join(this.dir, ".gitattributes");
+    if (!existsSync(attrs)) writeFileSync(attrs, GITATTRIBUTES);
     await this.git(["add", "-A"]);
     const { stdout } = await this.git(["status", "--porcelain"]);
     if (stdout.trim() === "") return false;
