@@ -18,3 +18,8 @@
 ## Settings files
 - `plugin-settings/<plugin>/` does not exist until the plugin first saves; installing Sidebar+ alone did not create it.
 - Copied Windows `groups.json`/`display.json` into WSL (backup in `~/.paseo/plugin-sync/backups/livecheck-*`). Hot pickup / reload: PENDING user check on the phone.
+- Result: Sidebar+ did NOT pick up the copied files hot (app showed no groups). After `paseo plugin reload sidebar-plus` it showed them; the reload did not rewrite the files (hashes unchanged).
+- Side effect seen: right after installing Sidebar+ on WSL, Windows `display.json` was rewritten (same content as the 02:29 snapshot). Cause unknown; likely the app saving cached values. Lesson: back up all hosts before any live step.
+
+## Multi-host rendering (docs)
+- "an item renders from the host of the screen the app shows. Off a host's screens, it uses the host last picked ... else the first host." So the sidebar switches host with the screen you look at; all instances need identical settings.

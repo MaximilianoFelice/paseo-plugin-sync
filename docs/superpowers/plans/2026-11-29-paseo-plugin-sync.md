@@ -24,6 +24,8 @@
 - `dryRun` default `true`: con `dryRun` se calcula y loguea el plan, sin aplicar, sin push, sin escribir instantánea.
 - Repos: código `paseo-plugin-sync` **público** (sin datos personales en código ni fixtures); sync `paseo-sync-state` **privado**, rama `main`.
 - Cualquier instalación en un daemon, creación de repo o cambio fuera del proyecto: pedir OK explícito a la persona en ese momento.
+- Antes de cualquier paso en vivo que pueda afectar a un host (instalar, recargar, escribir settings), backup de `plugin-settings/` de **todos** los hosts, no solo del que se toca. La app reacciona a cambios en otros hosts.
+- Después de escribir settings de un plugin hay que `paseo plugin reload <id>`: Sidebar+ no toma en caliente un archivo cambiado (verificado).
 
 ## Review Focus
 
@@ -64,7 +66,7 @@
   - `type Exec = (cmd: string, args: string[], opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<{ stdout: string; stderr: string }>` y `realExec: Exec` (sobre `execCommand` de `@getpaseo/plugin/server`).
   - `resolvePaseoHome(env: NodeJS.ProcessEnv, moduleDir: string, homedir: string): string` — `env.PASEO_HOME`; si no, el dir padre de `plugins` en `moduleDir` (`<home>/plugins/<id>/…`); si no, `<homedir>/.paseo`.
   - `readServerId(home: string): Promise<string>` — contenido de `<home>/server-id`, trim.
-  - `class PaseoCli { constructor(exec: Exec, bin: string, home: string); ls(): Promise<unknown[]>; add(source: string, ref?: string): Promise<void>; update(id: string, t: { ref?: string; version?: string }): Promise<void>; remove(id: string): Promise<void>; enable(id: string): Promise<void>; disable(id: string): Promise<void>; reload(id: string): Promise<void> }` — todos con `--home <home>`; `ls` usa `plugin ls --json`; flags exactos según `live-checks.md`.
+  - `class PaseoCli { constructor(exec: Exec, bin: string, home: string); ls(): Promise<unknown[]>; add(source: string, ref?: string): Promise<void>; update(id: string, t: { ref?: string; version?: string } | "latest"): Promise<void>; remove(id: string): Promise<void>; enable(id: string): Promise<void>; disable(id: string): Promise<void>; reload(id: string): Promise<void> }` — todos con `--home <home>`; `ls` usa `plugin ls --json`; `update(id, "latest")` usa `plugin update <id> --yes`; stdin cerrado (sin TTY). Flags exactos según `docs/superpowers/notes/live-checks.md`.
 
 - [ ] **Step 1: Tests:** `resolvePaseoHome` prioriza `PASEO_HOME`; `moduleDir = "/h/.paseo/plugins/paseo-sync/abc/checkout/server"` → `/h/.paseo`; `C:\Users\m\.paseo\plugins\paseo-sync\x\checkout` → `C:\Users\m\.paseo`; sin match → `<homedir>/.paseo`. `PaseoCli` con `Exec` falso: `update("x",{ref:"abc"})` invoca `["--home", H, "plugin", "update", "x", "--ref", "abc"]` (orden según live-checks); `ls()` parsea el JSON de stdout.
 - [ ] **Step 2:** → FAIL. **Step 3:** Implementar. **Step 4:** → PASS. Commit `feat: env discovery and paseo cli wrapper`.
@@ -155,8 +157,10 @@
 **Interfaces:**
 - Consumes: `PaseoCli`, `Action`, `sourceSpec`, `readRepoDoc`, `isSafeKey`.
 - Produces: `applyActions(a: { actions: Action[]; cli: PaseoCli; home: string; repoDir: string; stamp: string; log: (m: string) => void }): Promise<{ failed: Action[] }>`.
-  - `install`: `cli.add(sourceSpec(p.source), kind==="git" ? revision : undefined)`; si npm, luego `cli.update(id, { version: revision })`; si `!enabled`, `cli.disable(id)`.
-  - `update`: `cli.update(id, git ? { ref } : { version })`.
+  - Fuente de registro (`source.registry` presente; ver `live-checks.md`: el registro no acepta `--ref`/`--version`): `install` = `cli.add(registry.id)` y, si la revisión instalada difiere de la pedida, `cli.update(id, "latest")`; `update` = `cli.update(id, "latest")`. Nunca pasar ref/version.
+  - Git sin registro: `install` = `cli.add(sourceSpec(source), revision)`; `update` = `cli.update(id, { ref: revision })`.
+  - npm sin registro: `install` = `cli.add(sourceSpec(source) + "@" + revision)`; `update` = `cli.update(id, { version: revision })`.
+  - En todos los casos, si `!enabled` tras instalar, `cli.disable(id)`.
   - `setEnabled`: `enable`/`disable`.
   - `writeSettings`: backup del archivo existente a `<home>/plugin-sync/backups/<stamp>/<key>`, escribir bytes del repo vía tmp + rename; verificar sha256 == `hash` (si no, falla la acción).
   - `deleteSettings`: backup y borrar.
@@ -164,7 +168,7 @@
   - Al final, `cli.reload(id)` una vez por plugin con `writeSettings`/`deleteSettings` exitosos que siga instalado.
   - Cada acción en try/catch; la que falla va a `failed` y se loguea; las demás siguen.
 
-- [ ] **Step 1: Tests** con tmpdirs y `PaseoCli` sobre `Exec` falso: write crea backup con el contenido previo y deja los bytes nuevos; hash distinto → `failed`; delete deja backup y borra; remove hace backup de la carpeta antes de llamar al CLI; un `install` que tira error queda en `failed` y el `writeSettings` siguiente igual corre; `install` npm deshabilitado → add + update --version + disable; `reload` una sola vez para dos docs del mismo plugin.
+- [ ] **Step 1: Tests** con tmpdirs y `PaseoCli` sobre `Exec` falso: write crea backup con el contenido previo y deja los bytes nuevos; hash distinto → `failed`; delete deja backup y borra; remove hace backup de la carpeta antes de llamar al CLI; un `install` que tira error queda en `failed` y el `writeSettings` siguiente igual corre; `install` de registro → solo `add <registry.id>` (sin ref/version); `install` npm sin registro deshabilitado → add `npm:pkg@ver` + disable; `update` de registro → `update <id> --yes`; `reload` una sola vez para dos docs del mismo plugin.
 - [ ] **Step 2:** → FAIL. **Step 3:** Implementar. **Step 4:** → PASS. Commit `feat: apply sync actions with backups`.
 
 ### Task 6: Wrapper de git
