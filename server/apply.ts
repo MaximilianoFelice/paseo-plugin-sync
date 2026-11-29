@@ -120,7 +120,8 @@ export async function applyActions(a: Args): Promise<{ failed: Action[] }> {
         if (await exists(dir)) {
           const dest = join(backupRoot, act.id);
           await mkdir(dirname(dest), { recursive: true });
-          await cp(dir, dest, { recursive: true });
+          // Never overwrite a backup an earlier action of this batch already took (its pre-batch copy).
+          await cp(dir, dest, { recursive: true, force: false, errorOnExist: false });
         }
         await cli.remove(act.id);
         removedOk.add(act.id);

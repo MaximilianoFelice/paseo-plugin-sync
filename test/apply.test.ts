@@ -181,4 +181,19 @@ describe("applyActions", () => {
     expect(r.failed).toEqual([]);
     expect(logs.some((l) => /reload/.test(l))).toBe(true);
   });
+
+  it("remove backup never overwrites an earlier backup from the same batch", async () => {
+    const bytes = Buffer.from('{"new":1}');
+    await writeRepoDoc(repo, "p/a.json", bytes);
+    await mkdir(join(home, "plugin-settings/p"), { recursive: true });
+    await writeFile(join(home, "plugin-settings/p/a.json"), "old");
+    await writeFile(join(home, "plugin-settings/p/b.json"), "b");
+    const r = await run([
+      { type: "writeSettings", key: "p/a.json", hash: sha(bytes) },
+      { type: "remove", id: "p" },
+    ]);
+    expect(r.failed).toEqual([]);
+    expect(await readFile(join(home, "plugin-sync/backups/S1/p/a.json"), "utf8")).toBe("old");
+    expect(await readFile(join(home, "plugin-sync/backups/S1/p/b.json"), "utf8")).toBe("b");
+  });
 });
