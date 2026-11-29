@@ -1,0 +1,120 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { CycleResult } from "./cycle";
+
+export type StatusView = {
+  running: boolean;
+  lastRun?: {
+    startedAt: string;
+    finishedAt: string;
+    status: "ok" | "dry-run" | "error";
+    actions: number;
+    error?: string;
+  };
+  nextRunAt?: string;
+  lastLog: string[];
+  config: {
+    repo: string;
+    branch: string;
+    intervalMinutes: number;
+    dryRun: boolean;
+    paused: boolean;
+    active: boolean;
+    inactiveReason?: string;
+  };
+  serverId: string;
+  hosts: { serverId: string; updatedAt?: string; lastError?: string; unreproducible: Record<string, string> }[];
+};
+
+/** What `snapshot` needs besides the store's own state. */
+export type StatusConfig = { config: StatusView["config"]; serverId: string };
+
+export const MAX_LOG_LINES = 200;
+
+/** Hides credentials embedded in a repo URL (https://user:token@host/...). */
+export function redact(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]+@/i, "$1***@");
+}
+
+/** In-memory status of this daemon's sync: last cycle result, its log, running flag, next run. */
+export class StatusStore {
+  private running = false;
+  private startedAt: Date | null = null;
+  private lastRun: StatusView["lastRun"];
+  private nextRunAt: Date | null = null;
+  private lines: string[] = [];
+
+  begin(at: Date): void {
+    this.running = true;
+    this.startedAt = at;
+    this.lines = [];
+  }
+
+  log(line: string): void {
+    this.lines.push(line);
+    if (this.lines.length > MAX_LOG_LINES) this.lines.splice(0, this.lines.length - MAX_LOG_LINES);
+  }
+
+  end(r: CycleResult, at: Date): void {
+    this.running = false;
+    this.lastRun = {
+      startedAt: (this.startedAt ?? at).toISOString(),
+      finishedAt: at.toISOString(),
+      status: r.status,
+      actions: r.actions,
+      ...(r.error !== undefined ? { error: r.error } : {}),
+    };
+    this.startedAt = null;
+  }
+
+  setNext(at: Date | null): void {
+    this.nextRunAt = at;
+  }
+
+  snapshot(cfg: StatusConfig, hosts: StatusView["hosts"]): StatusView {
+    return {
+      running: this.running,
+      ...(this.lastRun ? { lastRun: { ...this.lastRun } } : {}),
+      ...(this.nextRunAt ? { nextRunAt: this.nextRunAt.toISOString() } : {}),
+      lastLog: [...this.lines],
+      config: { ...cfg.config },
+      serverId: cfg.serverId,
+      hosts,
+    };
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Reads `<repoDir>/hosts/*.json` heartbeats, sorted by server id. Missing or invalid files are skipped. Never throws. */
+export async function readHosts(repoDir: string): Promise<StatusView["hosts"]> {
+  const dir = join(repoDir, "hosts");
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((n) => n.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  const out: StatusView["hosts"] = [];
+  for (const name of names) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readFile(join(dir, name), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!isRecord(raw)) continue;
+    const unreproducible: Record<string, string> = {};
+    if (isRecord(raw.unreproducible)) {
+      for (const [k, v] of Object.entries(raw.unreproducible)) if (typeof v === "string") unreproducible[k] = v;
+    }
+    out.push({
+      serverId: name.slice(0, -".json".length),
+      ...(typeof raw.updatedAt === "string" ? { updatedAt: raw.updatedAt } : {}),
+      ...(typeof raw.lastError === "string" ? { lastError: raw.lastError } : {}),
+      unreproducible,
+    });
+  }
+  return out;
+}

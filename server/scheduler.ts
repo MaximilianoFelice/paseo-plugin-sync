@@ -67,8 +67,14 @@ export function defaultWatch(dir: string, onEvent: () => void, log: (m: string) 
   }
 }
 
+export type Scheduler = {
+  stop(): void;
+  /** Runs now, or leaves one run pending if a run is in flight. No-op after stop. */
+  runNow(): void;
+};
+
 /** Runs at start, every intervalMs, and debounceMs after the last watch event. Never overlaps runs. */
-export function startScheduler(o: SchedulerOptions): () => void {
+export function startScheduler(o: SchedulerOptions): Scheduler {
   const t = o.timers ?? realTimers();
   const log = o.log ?? console.log;
   let stopped = false;
@@ -111,7 +117,7 @@ export function startScheduler(o: SchedulerOptions): () => void {
   const interval = t.setInterval(trigger, o.intervalMs);
   trigger();
 
-  return () => {
+  const stop = (): void => {
     if (stopped) return;
     stopped = true;
     pending = false;
@@ -121,4 +127,5 @@ export function startScheduler(o: SchedulerOptions): () => void {
     debounce = undefined;
     watcher?.close();
   };
+  return { stop, runNow: trigger };
 }
