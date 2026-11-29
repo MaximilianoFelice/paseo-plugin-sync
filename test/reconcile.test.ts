@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -408,5 +408,29 @@ describe("snapshot io", () => {
     const s: Snapshot = { plugins: { mermaid: MERMAID }, settings: { [GROUPS]: "g1" } };
     await writeSnapshot(home, s);
     expect(await readSnapshot(home)).toEqual(s);
+  });
+
+  it("writes atomically (tmp + rename): a reader holding the old file never sees a partial write", async () => {
+    const home = await mkdtemp(join(tmpdir(), "snap-"));
+    dirs.push(home);
+    await writeSnapshot(home, { plugins: {}, settings: { [GROUPS]: "old" } });
+    const path = join(home, "plugin-sync", "last-synced.json");
+    const held = join(home, "held.json");
+    await link(path, held); // same inode as the current snapshot
+    await writeSnapshot(home, { plugins: { mermaid: MERMAID }, settings: { [GROUPS]: "new" } });
+    expect(JSON.parse(await readFile(held, "utf8")).settings[GROUPS]).toBe("old");
+    expect((await readSnapshot(home))?.settings[GROUPS]).toBe("new");
+    expect((await readdir(join(home, "plugin-sync"))).sort()).toEqual(["last-synced.json"]);
+  });
+
+  it("rejects non-object snapshots with a clear error (never read as first boot)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "snap-"));
+    dirs.push(home);
+    await mkdir(join(home, "plugin-sync"), { recursive: true });
+    const path = join(home, "plugin-sync", "last-synced.json");
+    for (const bad of ["[]", "null", "42", '"x"', '{"plugins":[],"settings":{}}', '{"plugins":{},"settings":null}', '{"plugins":null,"settings":{}}']) {
+      await writeFile(path, bad);
+      await expect(readSnapshot(home), bad).rejects.toThrow(/last-synced\.json/);
+    }
   });
 });
