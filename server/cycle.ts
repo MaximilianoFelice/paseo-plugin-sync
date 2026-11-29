@@ -5,7 +5,7 @@ import type { PaseoCli } from "./cli";
 import type { GitRepo } from "./git";
 import { parsePluginList, scanSettings } from "./inventory";
 import { isSafeKey, type LocalInventory, type PluginsFile, type SettingsIndex } from "./model";
-import { finalizeSnapshot, reconcile, type Action, type Plan } from "./reconcile";
+import { finalizeSnapshot, reconcile, type Action, type Plan, type Snapshot } from "./reconcile";
 import { deleteRepoDoc, readRepoState, writeRepoDoc, writeRepoState } from "./repo-files";
 import { readSnapshot, writeSnapshot } from "./snapshot";
 
@@ -145,6 +145,47 @@ async function heartbeat(
   return true;
 }
 
+/**
+ * Baseline for the next attempt: `prev` plus the values of the actions that succeeded (taken from
+ * plan.nextSnapshot, field by field for update/setEnabled). Failed actions and local-wins values
+ * that were never pushed (publish/unpublish) keep their `prev` value. A first boot (null) stays a
+ * first boot: its rules already let a newer remote value beat what the last attempt applied.
+ */
+function overlayApplied(prev: Snapshot | null, plan: Plan, failed: Action[]): Snapshot | null {
+  if (!prev) return null;
+  const out: Snapshot = { plugins: { ...prev.plugins }, settings: { ...prev.settings } };
+  const failedSet = new Set(failed);
+  for (const a of plan.actions) {
+    if (failedSet.has(a)) continue;
+    switch (a.type) {
+      case "writeSettings":
+      case "deleteSettings": {
+        const v = plan.nextSnapshot.settings[a.key];
+        if (v === undefined) delete out.settings[a.key];
+        else out.settings[a.key] = v;
+        break;
+      }
+      case "install":
+      case "remove": {
+        const v = plan.nextSnapshot.plugins[a.id];
+        if (v === undefined) delete out.plugins[a.id];
+        else out.plugins[a.id] = v;
+        break;
+      }
+      case "update":
+      case "setEnabled": {
+        const v = plan.nextSnapshot.plugins[a.id];
+        if (!v) break;
+        const cur = out.plugins[a.id] ?? plan.base.plugins[a.id] ?? v;
+        out.plugins[a.id] =
+          a.type === "update" ? { ...cur, source: v.source, revision: v.revision } : { ...cur, enabled: v.enabled };
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 function logDryRun(plan: Plan, remote: PluginsFile, log: (m: string) => void) {
   for (const a of plan.actions) log(`dry-run: would ${describe(a)}`);
   for (const id of changedPlugins(plan, remote)) {
@@ -165,12 +206,15 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
       throw new Error(`unsafe serverId: ${JSON.stringify(d.serverId)}`);
     }
     const repoDir = d.git.dir;
-    let unpushed = false;
+    // Baseline for reconcile. Starts as the persisted snapshot; after a rejected push it also holds
+    // what the previous attempt successfully applied here, so a retry doesn't read those values as
+    // local changes and publish them over a newer remote value.
+    let baseline: Snapshot | null = await readSnapshot(d.home);
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       await d.git.sync();
       const remote = await readRepoState(repoDir);
       const local = await inventory(d, log);
-      const snapshot = await readSnapshot(d.home);
+      const snapshot = baseline;
       const at = d.now();
       const plan = reconcile({ snapshot, local, remote, now: at.toISOString(), serverId: d.serverId });
       actions = plan.actions.length;
@@ -198,15 +242,12 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
       const lastError = failed.length ? failures.join("; ") || `${failed.length} action(s) failed` : undefined;
       if (await heartbeat(repoDir, d.serverId, at, local.unreproducible, lastError)) changes++;
 
-      // On an empty remote, sync() keeps a previous attempt's unpushed commit, so "nothing to
-      // commit" can still mean "something to push".
-      if (await d.git.commitAll(`sync: ${d.serverId} ${changes} change(s)`)) unpushed = true;
-      if (unpushed) {
+      if (await d.git.commitAll(`sync: ${d.serverId} ${changes} change(s)`)) {
         if ((await d.git.push()) === "rejected") {
           log(`push rejected (attempt ${attempt}/${MAX_ATTEMPTS})${attempt < MAX_ATTEMPTS ? ", retrying" : ""}`);
+          baseline = overlayApplied(baseline, plan, failed);
           continue;
         }
-        unpushed = false;
         log(`pushed ${changes} change(s)`);
       }
       await writeSnapshot(d.home, finalizeSnapshot(plan, failed));

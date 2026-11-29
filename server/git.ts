@@ -68,13 +68,13 @@ export class GitRepo {
       await this.git(["checkout", "-f", "-B", this.branch, `origin/${this.branch}`]);
       await this.git(["reset", "--hard", `origin/${this.branch}`]);
       await this.git(["clean", "-fd"]);
-    } else if (await this.ok(["rev-parse", "--verify", "--quiet", `refs/heads/${this.branch}`])) {
-      // empty remote with local unpushed commits: keep them, drop working changes
-      await this.git(["checkout", "-f", this.branch]);
-      await this.git(["reset", "--hard", "HEAD"]);
-      await this.git(["clean", "-fd"]);
     } else {
-      // empty remote: clean orphan branch
+      // Empty remote: the checkout is only a cache, so unpushed local commits are dropped and we
+      // start from a clean orphan branch (otherwise "nothing to commit" could hide "never pushed").
+      if (await this.ok(["rev-parse", "--verify", "--quiet", `refs/heads/${this.branch}`])) {
+        await this.git(["checkout", "-f", "--detach"]);
+        await this.git(["update-ref", "-d", `refs/heads/${this.branch}`]);
+      }
       await this.git(["checkout", "--orphan", this.branch]);
       await this.ok(["rm", "-rf", "--cached", "."]);
       await this.git(["clean", "-fd"]);

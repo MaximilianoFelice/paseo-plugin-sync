@@ -74,6 +74,23 @@ describe("GitRepo", () => {
     expect(await b.push()).toBe("ok");
   });
 
+  it("empty remote: sync drops unpushed local commits (the checkout is a cache)", async () => {
+    const a = mk("a");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    expect(await a.commitAll("never pushed")).toBe(true);
+    await a.sync();
+    expect(existsSync(join(root, "a", "f.txt"))).toBe(false);
+    expect(await a.commitAll("nothing")).toBe(false);
+    writeFileSync(join(root, "a", "g.txt"), "2");
+    expect(await a.commitAll("fresh")).toBe(true);
+    expect(await a.push()).toBe("ok");
+    const log = await exec("git", ["--git-dir", remote, "log", "--format=%s", "main"]);
+    expect(log.stdout.trim()).toBe("fresh");
+    await a.sync(); // remote has main now: stays usable
+    expect(readFileSync(join(root, "a", "g.txt"), "utf8")).toBe("2");
+  });
+
   it("sync discards local changes and untracked files", async () => {
     const a = mk("a");
     await a.sync();

@@ -266,6 +266,72 @@ describe("runCycle", { timeout: 60_000 }, () => {
     expect(readSetting(B2, "sidebar-plus/groups.json")).toBe(editedByA);
   });
 
+  it("a retry after a rejected push does not revert another host's concurrent change", async () => {
+    const { A, B } = await seeded();
+    // A disables mermaid and edits groups; both reach the repo.
+    await A.cli.disable("mermaid");
+    writeSetting(A, "sidebar-plus/groups.json", '{"v":"x"}\n');
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    // A edits groups again now (mtime earlier than B's upcoming apply write), not yet synced.
+    writeSetting(A, "sidebar-plus/groups.json", '{"v":"y"}\n');
+
+    // B: attempt 1 applies mermaid disabled + groups x; while it pushes, A re-enables mermaid
+    // and publishes groups y, so B's push is rejected.
+    let raced = false;
+    class RacingRepo extends GitRepo {
+      override async push() {
+        if (!raced) {
+          raced = true;
+          await A.cli.enable("mermaid");
+          expect(await cycle(A)).toMatchObject({ status: "ok" });
+        }
+        return super.push();
+      }
+    }
+    B.git = new RacingRepo(exec, join(B.home, "plugin-sync", "state"), remote, "main", "srv-b");
+    await new Promise((r) => setTimeout(r, 20)); // B's apply write gets a later mtime than A's edit
+    B.cli.install("progress");
+    expect(await cycle(B)).toMatchObject({ status: "ok" });
+    expect(raced).toBe(true);
+
+    const plugins = await remotePlugins();
+    expect(plugins.mermaid).toMatchObject({ enabled: true, updatedBy: "srv-a" });
+    expect(plugins.progress).toMatchObject({ updatedBy: "srv-b" });
+    expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe('{"v":"y"}\n');
+    expect(B.cli.table.mermaid.enabled).toBe(true);
+    expect(readSetting(B, "sidebar-plus/groups.json")).toBe('{"v":"y"}\n');
+    // and A is not downgraded afterwards: its only action is installing B's new plugin
+    A.cli.calls = [];
+    expect(await cycle(A)).toMatchObject({ status: "ok", actions: 1 });
+    expect(A.cli.mutations()).toEqual([`add ${catalog.progress.identity.registry.id}`]);
+    expect(A.cli.table.mermaid.enabled).toBe(true);
+    expect(readSetting(A, "sidebar-plus/groups.json")).toBe('{"v":"y"}\n');
+  });
+
+  it("push failure on an empty remote writes no snapshot; next cycle publishes and pushes", async () => {
+    class FlakyRepo extends GitRepo {
+      fail = true;
+      override async push() {
+        if (this.fail) throw new Error("network down");
+        return super.push();
+      }
+    }
+    const A = host("a");
+    const git = new FlakyRepo(exec, join(A.home, "plugin-sync", "state"), remote, "main", "srv-a");
+    A.git = git;
+    A.cli.install("mermaid");
+    writeSetting(A, "mermaid/theme.json", "{}");
+    expect(await cycle(A)).toMatchObject({ status: "error", error: expect.stringMatching(/network down/) });
+    expect(existsSync(join(A.home, "plugin-sync", "last-synced.json"))).toBe(false);
+    expect(await remoteHead()).toBe("");
+
+    git.fail = false;
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    expect(Object.keys(await remotePlugins())).toEqual(["mermaid"]);
+    expect(await remoteFile("settings/mermaid/theme.json")).toBe("{}");
+    expect(existsSync(join(A.home, "plugin-sync", "last-synced.json"))).toBe(true);
+  });
+
   it("gives up after 3 rejected pushes without writing the snapshot", async () => {
     class AlwaysRejected extends GitRepo {
       pushes = 0;
