@@ -17,7 +17,8 @@ export class GitRepo {
   ) {}
 
   private netEnv(): NodeJS.ProcessEnv {
-    return { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+    // Never prompt: no terminal prompt, and Git Credential Manager must not open dialogs.
+    return { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", LC_ALL: "C" };
   }
 
   private git(args: string[], net = false) {
@@ -94,6 +95,7 @@ export class GitRepo {
       "-c",
       "commit.gpgsign=false",
       "commit",
+      "--no-verify",
       "-m",
       message,
     ]);
@@ -102,7 +104,7 @@ export class GitRepo {
 
   async push(): Promise<"ok" | "rejected"> {
     try {
-      await this.git(["push", "origin", `HEAD:${this.branch}`], true);
+      await this.git(["push", "--no-verify", "origin", `HEAD:${this.branch}`], true);
       return "ok";
     } catch (e) {
       const err = e as Error & { stderr?: string };

@@ -145,4 +145,36 @@ describe("GitRepo", () => {
     writeFileSync(join(root, "a", "f.txt"), "1");
     expect(await a.commitAll("first")).toBe(true);
   });
+
+  it("commit and push skip hooks (unattended runs never block on them)", async () => {
+    const a = mk("a");
+    await a.sync();
+    for (const name of ["pre-commit", "commit-msg", "pre-push"]) {
+      const hook = join(root, "a", ".git", "hooks", name);
+      writeFileSync(hook, "#!/bin/sh\necho blocked-by-hook >&2\nexit 1\n");
+      chmodSync(hook, 0o755);
+    }
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    expect(await a.commitAll("first")).toBe(true);
+    expect(await a.push()).toBe("ok");
+  });
+
+  it("network commands run with GCM_INTERACTIVE=never and no terminal prompt", async () => {
+    const seen: { args: string[]; env?: NodeJS.ProcessEnv }[] = [];
+    const spy: Exec = (cmd, args, opts = {}) => {
+      seen.push({ args, env: opts.env });
+      return exec(cmd, args, opts);
+    };
+    const a = new GitRepo(spy, join(root, "a"), remote, "main", "srv");
+    await a.sync();
+    writeFileSync(join(root, "a", "f.txt"), "1");
+    await a.commitAll("first");
+    await a.push();
+    const net = seen.filter((c) => c.args.some((x) => ["clone", "fetch", "push"].includes(x)));
+    expect(net.length).toBeGreaterThanOrEqual(3);
+    for (const c of net) {
+      expect(c.env?.GCM_INTERACTIVE).toBe("never");
+      expect(c.env?.GIT_TERMINAL_PROMPT).toBe("0");
+    }
+  });
 });
