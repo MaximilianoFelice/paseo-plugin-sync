@@ -196,4 +196,21 @@ describe("applyActions", () => {
     expect(await readFile(join(home, "plugin-sync/backups/S1/p/a.json"), "utf8")).toBe("old");
     expect(await readFile(join(home, "plugin-sync/backups/S1/p/b.json"), "utf8")).toBe("b");
   });
+
+  it("failed install whose plugin is present afterwards reports its observed state", async () => {
+    lsOut = [{ id: "m", enabled: true, installation: { identity: { kind: "npm", packageName: "pkg" }, currentRevision: "1.2.3" } }];
+    failOn = "plugin disable";
+    const inst: Action = {
+      type: "install",
+      id: "m",
+      plugin: { source: { kind: "npm", packageName: "pkg", pluginPath: "." }, revision: "1.2.3", enabled: false },
+    };
+    const r = await run([inst]);
+    expect(r.failed).toEqual([inst]);
+    expect(r.observed).toEqual({ m: { source: { kind: "npm", packageName: "pkg", pluginPath: "." }, revision: "1.2.3", enabled: true } });
+
+    lsOut = [];
+    failOn = "plugin add";
+    expect((await run([inst])).observed).toEqual({});
+  });
 });

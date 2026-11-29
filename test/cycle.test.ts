@@ -494,4 +494,36 @@ describe("runCycle", { timeout: 60_000 }, () => {
     expect(n).toBe(2);
     expect(await remoteHead()).toBe(head);
   });
+
+  it("install ok but disable fails: remote stays disabled and the next cycle retries only the disable", async () => {
+    await seeded();
+    const C = host("c");
+    const realDisable = C.cli.disable.bind(C.cli);
+    let failDisable = true;
+    C.cli.disable = async (id: string) => {
+      if (failDisable) {
+        C.cli.calls.push(`disable ${id} (failed)`);
+        throw new Error("daemon busy");
+      }
+      return realDisable(id);
+    };
+    expect(await cycle(C)).toMatchObject({ status: "ok" });
+    expect(C.cli.table["better-paseo"]).toMatchObject({ enabled: true });
+    expect((await remotePlugins())["better-paseo"]).toMatchObject({ enabled: false, updatedBy: "srv-a" });
+
+    // cycle 2: still failing; must not publish the observed enabled state, must retry the disable
+    C.cli.calls = [];
+    expect(await cycle(C)).toMatchObject({ status: "ok", actions: 1 });
+    expect(C.cli.mutations()).toEqual(["disable better-paseo (failed)"]);
+    expect((await remotePlugins())["better-paseo"]).toMatchObject({ enabled: false, updatedBy: "srv-a" });
+
+    // cycle 3: disable works
+    failDisable = false;
+    C.cli.calls = [];
+    expect(await cycle(C)).toMatchObject({ status: "ok", actions: 1 });
+    expect(C.cli.mutations()).toEqual(["disable better-paseo"]);
+    expect(C.cli.table["better-paseo"].enabled).toBe(false);
+    expect((await remotePlugins())["better-paseo"]).toMatchObject({ enabled: false, updatedBy: "srv-a" });
+    expect(await cycle(C)).toMatchObject({ status: "ok", actions: 0 });
+  });
 });

@@ -231,7 +231,7 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
       }
 
       const stamp = at.toISOString().replace(/[:.]/g, "-") + (attempt > 1 ? `-try${attempt}` : "");
-      const { failed, errors } = await applyActions({
+      const { failed, errors, observed } = await applyActions({
         actions: plan.actions,
         cli: d.cli,
         home: d.home,
@@ -254,7 +254,7 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
         }
         log(`pushed ${changes} change(s)`);
       }
-      await writeSnapshot(d.home, finalizeSnapshot(plan, failed));
+      await writeSnapshot(d.home, finalizeSnapshot(plan, failed, observed));
       return { status: "ok", actions };
     }
     throw new Error(`push rejected ${MAX_ATTEMPTS} times; will retry next cycle`);

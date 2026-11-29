@@ -3,7 +3,7 @@ import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promis
 import { dirname, join } from "node:path";
 import type { PaseoCli } from "./cli";
 import { parsePluginList } from "./inventory";
-import { isSafeKey, sourceSpec } from "./model";
+import { isSafeKey, sourceSpec, type LivePlugin } from "./model";
 import { keyPlugin, type Action } from "./reconcile";
 import { readRepoDoc } from "./repo-files";
 
@@ -32,8 +32,12 @@ function describe(a: Action): string {
   }
 }
 
-/** `errors[i]` is the error message of `failed[i]`. */
-export type ApplyResult = { failed: Action[]; errors: string[] };
+/**
+ * `errors[i]` is the error message of `failed[i]`. `observed` holds, for failed installs whose
+ * plugin is nevertheless present afterwards (e.g. `add` ok but `disable` failed, or `add` timed
+ * out but completed), the state `paseo plugin ls` reports for it.
+ */
+export type ApplyResult = { failed: Action[]; errors: string[]; observed: Record<string, LivePlugin> };
 
 export async function applyActions(a: Args): Promise<ApplyResult> {
   const { cli, home, repoDir, stamp, log } = a;
@@ -41,6 +45,7 @@ export async function applyActions(a: Args): Promise<ApplyResult> {
   const backupRoot = join(home, "plugin-sync", "backups", stamp);
   const failed: Action[] = [];
   const errors: string[] = [];
+  const observed: Record<string, LivePlugin> = {};
   const settingsOk = new Set<string>();
   const removedOk = new Set<string>();
 
@@ -143,6 +148,17 @@ export async function applyActions(a: Args): Promise<ApplyResult> {
       failed.push(act);
       errors.push(msg);
       log(`FAILED: ${describe(act)}: ${msg}`);
+      if (act.type === "install") {
+        try {
+          const live = parsePluginList(await cli.ls()).plugins[act.id];
+          if (live) {
+            observed[act.id] = live;
+            log(`install ${act.id} partly done: installed @ ${live.revision} enabled=${live.enabled}; next cycle retries the rest`);
+          }
+        } catch (e2) {
+          log(`cannot check ${act.id} after its failed install: ${(e2 as Error)?.message ?? e2}`);
+        }
+      }
     }
   }
 
@@ -155,5 +171,5 @@ export async function applyActions(a: Args): Promise<ApplyResult> {
       log(`reload ${id} failed (settings kept): ${(e as Error)?.message ?? e}`);
     }
   }
-  return { failed, errors };
+  return { failed, errors, observed };
 }

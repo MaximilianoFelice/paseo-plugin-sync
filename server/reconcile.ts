@@ -266,13 +266,21 @@ export function reconcile(i: ReconcileInput): Plan {
 
 /**
  * Snapshot to persist after applying a plan. For each failed action the key is restored to this
- * host's pre-cycle local value (`plan.base`), so the next cycle sees "remote differs, local
+ * host's pre-cycle local value (`plan.base`; for a partly done install, its `observed` state), so the next cycle sees "remote differs, local
  * unchanged" and retries instead of treating the stale local value as a local change.
  */
-export function finalizeSnapshot(plan: Plan, failed: Action[]): Snapshot {
+export function finalizeSnapshot(
+  plan: Plan,
+  failed: Action[],
+  observed: Record<string, LivePlugin> = {},
+): Snapshot {
   const out: Snapshot = { plugins: { ...plan.nextSnapshot.plugins }, settings: { ...plan.nextSnapshot.settings } };
   for (const a of failed) {
-    if (a.type === "writeSettings" || a.type === "deleteSettings") {
+    if (a.type === "install" && observed[a.id]) {
+      // Partly installed: record what is really there, so next cycle sees "local unchanged, remote
+      // differs" and retries only the missing part instead of publishing this state over the remote.
+      out.plugins[a.id] = observed[a.id];
+    } else if (a.type === "writeSettings" || a.type === "deleteSettings") {
       const v = plan.base.settings[a.key];
       if (v === undefined) delete out.settings[a.key];
       else out.settings[a.key] = v;
