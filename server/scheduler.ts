@@ -1,0 +1,101 @@
+import { existsSync, watch as fsWatch } from "node:fs";
+
+export type Timers = {
+  setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout: (h: unknown) => void;
+  setInterval: (fn: () => void, ms: number) => unknown;
+  clearInterval: (h: unknown) => void;
+};
+
+export type Watcher = { close(): void };
+/** Watches `dir`; returns null when watching isn't possible (missing dir, unsupported platform). */
+export type WatchFn = (dir: string, onEvent: () => void) => Watcher | null;
+
+export type SchedulerOptions = {
+  run: () => Promise<unknown>;
+  intervalMs: number;
+  watchDir: string;
+  debounceMs: number;
+  timers?: Timers;
+  watch?: WatchFn;
+  log?: (m: string) => void;
+};
+
+const realTimers = (): Timers => ({
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  clearTimeout: (h) => globalThis.clearTimeout(h as ReturnType<typeof globalThis.setTimeout>),
+  setInterval: (fn, ms) => globalThis.setInterval(fn, ms),
+  clearInterval: (h) => globalThis.clearInterval(h as ReturnType<typeof globalThis.setInterval>),
+});
+
+let warnedWatch = false;
+
+export function defaultWatch(dir: string, onEvent: () => void, log: (m: string) => void = console.log): Watcher | null {
+  if (!existsSync(dir)) return null;
+  try {
+    const w = fsWatch(dir, { recursive: true }, () => onEvent());
+    w.on("error", () => {});
+    return w;
+  } catch (e) {
+    if (!warnedWatch) {
+      warnedWatch = true;
+      log(`[paseo-sync] fs.watch unavailable for ${dir}, relying on the interval: ${(e as Error).message}`);
+    }
+    return null;
+  }
+}
+
+/** Runs at start, every intervalMs, and debounceMs after the last watch event. Never overlaps runs. */
+export function startScheduler(o: SchedulerOptions): () => void {
+  const t = o.timers ?? realTimers();
+  const log = o.log ?? console.log;
+  let stopped = false;
+  let running = false;
+  let pending = false;
+  let debounce: unknown = undefined;
+
+  const trigger = (): void => {
+    if (stopped) return;
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    void (async () => {
+      try {
+        await o.run();
+      } catch (e) {
+        log(`[paseo-sync] run failed: ${(e as Error)?.message ?? String(e)}`);
+      } finally {
+        running = false;
+        if (pending && !stopped) {
+          pending = false;
+          trigger();
+        }
+      }
+    })();
+  };
+
+  const onEvent = (): void => {
+    if (stopped) return;
+    if (debounce !== undefined) t.clearTimeout(debounce);
+    debounce = t.setTimeout(() => {
+      debounce = undefined;
+      trigger();
+    }, o.debounceMs);
+  };
+
+  const watcher = (o.watch ?? ((d, cb) => defaultWatch(d, cb, log)))(o.watchDir, onEvent);
+  const interval = t.setInterval(trigger, o.intervalMs);
+  trigger();
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    pending = false;
+    t.clearInterval(interval);
+    if (debounce !== undefined) t.clearTimeout(debounce);
+    debounce = undefined;
+    watcher?.close();
+  };
+}

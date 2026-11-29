@@ -19,7 +19,7 @@ export const realExec: Exec = (cmd, args, opts = {}) =>
     let stdout = "";
     let stderr = "";
     let settled = false;
-    let timer: NodeJS.Timeout | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const done = (fn: () => void) => {
       if (settled) return;
       settled = true;
