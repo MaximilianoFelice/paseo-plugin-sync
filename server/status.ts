@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { CycleResult } from "./cycle";
+import type { CycleResult, PendingDeletions } from "./cycle";
 
 export type StatusView = {
   running: boolean;
@@ -24,6 +24,8 @@ export type StatusView = {
   };
   serverId: string;
   hosts: { serverId: string; updatedAt?: string; lastError?: string; unreproducible: Record<string, string> }[];
+  /** Local deletions held back by the mass-deletion breaker, awaiting confirmation. */
+  pendingDeletions?: PendingDeletions;
 };
 
 /** What `snapshot` needs besides the store's own state. */
@@ -77,6 +79,8 @@ export class StatusStore {
   private lastRun: StatusView["lastRun"];
   private nextRunAt: Date | null = null;
   private lines: string[] = [];
+  private pending: PendingDeletions | undefined;
+  private confirmed: PendingDeletions | undefined;
 
   begin(at: Date): void {
     this.running = true;
@@ -99,6 +103,27 @@ export class StatusStore {
       ...(r.error !== undefined ? { error: r.error } : {}),
     };
     this.startedAt = null;
+    // An error cycle may not have got as far as the breaker: keep what we knew.
+    if (r.pendingDeletions) this.pending = copyPending(r.pendingDeletions);
+    else if (r.status !== "error") this.pending = undefined;
+  }
+
+  pendingDeletions(): PendingDeletions | undefined {
+    return this.pending && copyPending(this.pending);
+  }
+
+  /** Arms a one-shot confirmation of the current pending deletions. False when there are none. */
+  confirmDeletions(): boolean {
+    if (!this.pending) return false;
+    this.confirmed = copyPending(this.pending);
+    return true;
+  }
+
+  /** Consumes the armed confirmation (for the next cycle), if any. */
+  takeConfirmed(): PendingDeletions | undefined {
+    const c = this.confirmed;
+    this.confirmed = undefined;
+    return c;
   }
 
   setNext(at: Date | null): void {
@@ -114,9 +139,12 @@ export class StatusStore {
       config: { ...cfg.config },
       serverId: cfg.serverId,
       hosts,
+      ...(this.pending ? { pendingDeletions: copyPending(this.pending) } : {}),
     };
   }
 }
+
+const copyPending = (p: PendingDeletions): PendingDeletions => ({ plugins: [...p.plugins], settings: [...p.settings] });
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);

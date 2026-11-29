@@ -120,8 +120,14 @@ function host(name: string, git?: GitRepo): Host {
     logs: [],
   };
 }
-const cycle = (h: Host, dryRun = false, now: () => Date = clock) =>
+const cycle = (
+  h: Host,
+  dryRun = false,
+  now: () => Date = clock,
+  confirmedDeletions?: { plugins: string[]; settings: string[] },
+) =>
   runCycle({
+    confirmedDeletions,
     home: h.home,
     serverId: h.serverId,
     cli: h.cli as unknown as PaseoCli,
@@ -562,5 +568,71 @@ describe("runCycle", { timeout: 60_000 }, () => {
     writeSetting(A, "mermaid/theme.json", '{"theme":"dark"}');
     expect(await cycle(A)).toMatchObject({ status: "ok" });
     expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe(done);
+  });
+
+  it("refuses the cycle when `paseo plugin ls` doesn't list paseo-sync itself", async () => {
+    const { A } = await seeded();
+    const snapPath = join(A.home, "plugin-sync", "last-synced.json");
+    const snap = readFileSync(snapPath, "utf8");
+    const head = await remoteHead();
+    for (const bogus of [[], [{ id: "mermaid" }], [{ name: SELF_ID }]]) {
+      A.cli.calls = [];
+      A.cli.ls = async () => bogus;
+      const r = await cycle(A);
+      expect(r).toMatchObject({ status: "error", error: expect.stringMatching(/paseo-sync/) });
+      expect(A.cli.mutations()).toEqual([]);
+      expect(await remoteHead()).toBe(head);
+      expect(readFileSync(snapPath, "utf8")).toBe(snap);
+    }
+  });
+
+  it("an empty settings scan while the snapshot has settings publishes no settings deletions", async () => {
+    const A = host("a");
+    A.cli.install("mermaid");
+    writeSetting(A, "mermaid/theme.json", '{"theme":"dark"}');
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    rmSync(join(A.home, "plugin-settings"), { recursive: true, force: true });
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    const idx = JSON.parse(await remoteFile("settings-index.json"));
+    expect(idx["mermaid/theme.json"].deleted).toBeUndefined();
+    expect(await remoteFile("settings/mermaid/theme.json")).toBe('{"theme":"dark"}');
+    const snap = JSON.parse(readFileSync(join(A.home, "plugin-sync", "last-synced.json"), "utf8"));
+    expect(snap.settings["mermaid/theme.json"]).toBeDefined();
+  });
+
+  it("mass deletion is blocked until confirmed; remote-originated deletions are not blocked", async () => {
+    const { A, B } = await seeded();
+    const snapPath = join(A.home, "plugin-sync", "last-synced.json");
+    const snap = readFileSync(snapPath, "utf8");
+    const head = await remoteHead();
+    for (const id of ["sidebar-plus", "mermaid", "better-paseo"]) await A.cli.remove(id);
+
+    const r = await cycle(A);
+    expect(r).toMatchObject({ status: "ok" });
+    expect(r.pendingDeletions).toEqual({
+      plugins: ["better-paseo", "mermaid", "sidebar-plus"],
+      settings: ["mermaid/theme.json", "sidebar-plus/groups.json"],
+    });
+    expect(A.logs).toContain("[paseo-sync] mass deletion blocked: 3 plugins, 2 settings — confirm in the status screen");
+    expect(await remoteHead()).toBe(head);
+    expect(readFileSync(snapPath, "utf8")).toBe(snap);
+
+    // a confirmation that doesn't cover the current absences doesn't unblock them
+    const partial = await cycle(A, false, clock, { plugins: ["mermaid"], settings: [] });
+    expect(partial.pendingDeletions?.plugins).toHaveLength(3);
+    expect(await remoteHead()).toBe(head);
+
+    const ok = await cycle(A, false, clock, r.pendingDeletions);
+    expect(ok).toMatchObject({ status: "ok" });
+    expect(ok.pendingDeletions).toBeUndefined();
+    const plugins = await remotePlugins();
+    for (const id of ["sidebar-plus", "mermaid", "better-paseo"]) expect(plugins[id]).toMatchObject({ removed: true });
+
+    B.cli.calls = [];
+    const rb = await cycle(B);
+    expect(rb).toMatchObject({ status: "ok" });
+    expect(rb.pendingDeletions).toBeUndefined();
+    expect(Object.keys(B.cli.table)).toEqual([SELF_ID]);
+    expect(existsSync(settingsPath(B, "sidebar-plus/groups.json"))).toBe(false);
   });
 });

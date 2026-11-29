@@ -4,8 +4,8 @@ import { applyActions } from "./apply";
 import type { PaseoCli } from "./cli";
 import type { GitRepo } from "./git";
 import { parsePluginList, scanSettings } from "./inventory";
-import { isSafeKey, type LivePlugin, type LocalInventory, type PluginsFile, type SettingsIndex } from "./model";
-import { finalizeSnapshot, reconcile, type Action, type Plan, type Snapshot } from "./reconcile";
+import { SELF_ID, isSafeKey, type LivePlugin, type LocalInventory, type PluginsFile, type SettingsIndex } from "./model";
+import { finalizeSnapshot, keyPlugin, reconcile, type Action, type Plan, type Snapshot } from "./reconcile";
 import { deleteRepoDoc, readRepoState, writeRepoDoc, writeRepoState } from "./repo-files";
 import { readSnapshot, writeSnapshot } from "./snapshot";
 
@@ -17,8 +17,20 @@ export type CycleDeps = {
   dryRun: boolean;
   now: () => Date;
   log: (m: string) => void;
+  /**
+   * One-shot confirmation from the status screen: local deletions the mass-deletion breaker
+   * blocked earlier. They're published only if they cover every absence of this cycle.
+   */
+  confirmedDeletions?: PendingDeletions;
 };
-export type CycleResult = { status: "ok" | "dry-run" | "error"; actions: number; error?: string };
+export type PendingDeletions = { plugins: string[]; settings: string[] };
+export type CycleResult = {
+  status: "ok" | "dry-run" | "error";
+  actions: number;
+  error?: string;
+  /** Local deletions blocked by the mass-deletion breaker, awaiting confirmation. */
+  pendingDeletions?: PendingDeletions;
+};
 
 const PREFIX = "[paseo-sync]";
 const MAX_ATTEMPTS = 3;
@@ -78,9 +90,18 @@ function isJson(bytes: Buffer): boolean {
 async function inventory(
   d: CycleDeps,
   log: (m: string) => void,
-): Promise<{ local: LocalInventory; unknown: Set<string> }> {
-  const listed = parsePluginList(await d.cli.ls());
+): Promise<{ local: LocalInventory; unknown: Set<string>; emptyScan: boolean }> {
+  const raw = await d.cli.ls();
+  // A list without ourselves isn't a real one (daemon starting, format change, wrong paseoBin):
+  // reading it as "everything was uninstalled" would delete every plugin on every host.
+  if (!raw.some((e) => typeof e === "object" && e !== null && (e as { id?: unknown }).id === SELF_ID)) {
+    throw new Error(
+      `paseo plugin ls --json did not list ${SELF_ID} itself (daemon starting, wrong paseoBin or unexpected output); refusing to sync this cycle`,
+    );
+  }
+  const listed = parsePluginList(raw);
   const settings = await scanSettings(d.home);
+  const emptyScan = Object.keys(settings).length === 0;
   const unknown = new Set<string>();
   for (const key of Object.keys(settings)) {
     if (!isSafeKey(key)) {
@@ -92,8 +113,24 @@ async function inventory(
       unknown.add(key);
     }
   }
-  return { local: { ...listed, settings }, unknown };
+  return { local: { ...listed, settings }, unknown, emptyScan };
 }
+
+/**
+ * Mass-deletion breaker: the plan's local absences cover more than half of the snapshot's plugins
+ * or of its settings docs, and there are at least two of them.
+ */
+function isMassDeletion(plan: Plan, snapshot: Snapshot | null): boolean {
+  const p = plan.absences.plugins.length;
+  const s = plan.absences.settings.length;
+  if (p + s < 2) return false;
+  const sp = Object.keys(snapshot?.plugins ?? {}).length;
+  const ss = Object.keys(snapshot?.settings ?? {}).length;
+  return p > sp / 2 || s > ss / 2;
+}
+
+const covers = (c: PendingDeletions | undefined, a: Plan["absences"]) =>
+  !!c && a.plugins.every((id) => c.plugins.includes(id)) && a.settings.every((k) => c.settings.includes(k));
 
 /**
  * Writes what this host wins into the checkout. Returns the number of changed entries.
@@ -214,6 +251,8 @@ function logDryRun(plan: Plan, remote: PluginsFile, log: (m: string) => void) {
 export async function runCycle(d: CycleDeps): Promise<CycleResult> {
   const log = (m: string) => d.log(`${PREFIX} ${m}`);
   let actions = 0;
+  let pending: PendingDeletions | undefined;
+  const withPending = (r: CycleResult): CycleResult => (pending ? { ...r, pendingDeletions: pending } : r);
   try {
     if (!/^[A-Za-z0-9._-]+$/.test(d.serverId) || d.serverId.includes("..")) {
       throw new Error(`unsafe serverId: ${JSON.stringify(d.serverId)}`);
@@ -226,22 +265,41 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       await d.git.sync();
       const remote = await readRepoState(repoDir);
-      const { local, unknown } = await inventory(d, log);
+      const { local, unknown, emptyScan } = await inventory(d, log);
       const snapshot = baseline;
+      if (emptyScan && snapshot && Object.keys(snapshot.settings).length > 0) {
+        // Nothing at all under plugin-settings/ while we synced settings before: more likely an
+        // unreadable/missing directory than every doc deleted. Settings of plugins still installed
+        // here are unknown this cycle (an uninstalled plugin's settings are expected to be gone).
+        const installed = (key: string) => {
+          const owner = keyPlugin(key);
+          return Object.hasOwn(local.plugins, owner) || Object.hasOwn(local.unreproducible, owner);
+        };
+        const held = Object.keys(snapshot.settings).filter(installed);
+        if (held.length > 0) {
+          log("warning: no local settings found but the last sync had some; publishing no settings deletions this cycle");
+          for (const key of held) unknown.add(key);
+        }
+      }
       const at = d.now();
-      const plan = reconcile({
-        snapshot,
-        local,
-        remote,
-        now: at.toISOString(),
-        serverId: d.serverId,
-        hold: { settings: unknown },
-      });
+      const input = { snapshot, local, remote, now: at.toISOString(), serverId: d.serverId };
+      let plan = reconcile({ ...input, hold: { settings: unknown } });
+      pending = undefined;
+      if (isMassDeletion(plan, snapshot)) {
+        const { plugins, settings } = plan.absences;
+        if (covers(d.confirmedDeletions, plan.absences)) {
+          log(`mass deletion confirmed: ${plugins.length} plugins, ${settings.length} settings`);
+        } else {
+          pending = { plugins: [...plugins], settings: [...settings] };
+          log(`mass deletion blocked: ${plugins.length} plugins, ${settings.length} settings — confirm in the status screen`);
+          plan = reconcile({ ...input, hold: { plugins, settings: [...unknown, ...settings] } });
+        }
+      }
       actions = plan.actions.length;
 
       if (d.dryRun) {
         logDryRun(plan, remote.plugins, log);
-        return { status: "dry-run", actions };
+        return withPending({ status: "dry-run", actions });
       }
 
       const stamp = at.toISOString().replace(/[:.]/g, "-") + (attempt > 1 ? `-try${attempt}` : "");
@@ -269,12 +327,12 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
         log(`pushed ${changes} change(s)`);
       }
       await writeSnapshot(d.home, finalizeSnapshot(plan, failed, observed));
-      return { status: "ok", actions };
+      return withPending({ status: "ok", actions });
     }
     throw new Error(`push rejected ${MAX_ATTEMPTS} times; will retry next cycle`);
   } catch (e) {
     const error = errMsg(e);
     log(`cycle failed: ${error}`);
-    return { status: "error", actions, error };
+    return withPending({ status: "error", actions, error });
   }
 }

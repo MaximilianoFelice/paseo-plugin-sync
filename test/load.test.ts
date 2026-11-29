@@ -21,6 +21,10 @@ describe("server-side entry modules load", () => {
     const rpc = await import("../shared/rpc");
     expect(rpc.statusRpc.name).toBe("sync.status");
     expect(rpc.runNowRpc.name).toBe("sync.run-now");
+    expect(rpc.confirmDeletionsRpc.name).toBe("sync.confirm-deletions");
+    const view = { running: false, lastLog: [], serverId: "s", hosts: [], config: { repo: "", branch: "main", intervalMinutes: 5, dryRun: false, paused: false, active: true } };
+    const pendingDeletions = { plugins: ["a"], settings: ["a/x.json"] };
+    expect(rpc.statusViewSchema.parse({ ...view, pendingDeletions })).toEqual({ ...view, pendingDeletions });
   });
 
   it("shared/settings loads", async () => {
@@ -34,7 +38,7 @@ describe("server-side entry modules load", () => {
     });
   }
 
-  it("index.server loads and registers both RPC handlers", async () => {
+  it("index.server loads and registers all RPC handlers", async () => {
     const { default: contribute } = await import("../index.server");
     const rpc = await import("../shared/rpc");
     const handled: string[] = [];
@@ -43,7 +47,7 @@ describe("server-side entry modules load", () => {
       handle: (c: { name: string }) => { handled.push(c.name); },
     };
     const cleanup = contribute(server as any);
-    expect(handled.sort()).toEqual([rpc.runNowRpc.name, rpc.statusRpc.name].sort());
+    expect(handled.sort()).toEqual([rpc.confirmDeletionsRpc.name, rpc.runNowRpc.name, rpc.statusRpc.name].sort());
     await cleanup();
   });
 });

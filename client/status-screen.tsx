@@ -11,7 +11,7 @@ import {
   SettingsSection,
   SidebarRow,
 } from "@getpaseo/plugin/client/ui";
-import { runNowRpc, statusRpc } from "../shared/rpc";
+import { confirmDeletionsRpc, runNowRpc, statusRpc } from "../shared/rpc";
 
 export const STATUS_SCREEN_ID = "status";
 const REFRESH_MS = 5_000;
@@ -45,6 +45,10 @@ export function makeStatusScreen(openSettings: () => void) {
   return function StatusScreen({ theme, layout }: PluginScreenProps) {
     const fetchStatus = useRpc(statusRpc);
     const runNow = useRpc(runNowRpc);
+    const confirmDeletions = useRpc(confirmDeletionsRpc);
+    const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
+    const [confirmError, setConfirmError] = useState<string | null>(null);
+    const [confirming, setConfirming] = useState(false);
     const [view, setView] = useState<StatusView | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [runMsg, setRunMsg] = useState<string | null>(null);
@@ -82,6 +86,22 @@ export function makeStatusScreen(openSettings: () => void) {
       }
     };
 
+    const onConfirmDeletions = async () => {
+      setConfirming(true);
+      setConfirmMsg(null);
+      setConfirmError(null);
+      try {
+        const r = await confirmDeletions({});
+        if (r.armed) setConfirmMsg("Confirmado: el próximo ciclo publicará estos borrados.");
+        else setConfirmError(`No se pudo confirmar: ${r.reason ?? "sin borrados pendientes"}`);
+        await refresh();
+      } catch (e) {
+        setConfirmError((e as Error)?.message ?? String(e));
+      } finally {
+        setConfirming(false);
+      }
+    };
+
     const padding = layout.compact ? 16 : 24;
     const mono = { color: theme.colors.foreground, fontFamily: "monospace", fontSize: 12 } as const;
 
@@ -97,7 +117,7 @@ export function makeStatusScreen(openSettings: () => void) {
       );
     }
 
-    const { config, lastRun } = view;
+    const { config, lastRun, pendingDeletions } = view;
     const stateLabel = view.running ? "Sincronizando…" : config.active ? "Activo" : "Inactivo";
 
     return (
@@ -132,6 +152,34 @@ export function makeStatusScreen(openSettings: () => void) {
             />
           </SettingsCard>
         </SettingsSection>
+
+        {pendingDeletions ? (
+          <SettingsSection title="Borrados pendientes de confirmar">
+            <SettingsCard>
+              <SettingsRow
+                label="Se bloquearon borrados masivos"
+                hint="Este host dejó de ver muchos plugins o ajustes a la vez (por ejemplo, el daemon arrancando o una carpeta inaccesible). Para no borrarlos en todos los hosts, no se publicaron. Si los borraste a propósito, confirmalo."
+              >
+                <Text selectable style={mono}>
+                  {[
+                    pendingDeletions.plugins.length > 0 ? `Plugins: ${pendingDeletions.plugins.join(", ")}` : null,
+                    pendingDeletions.settings.length > 0 ? `Ajustes: ${pendingDeletions.settings.join(", ")}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join("\n")}
+                </Text>
+              </SettingsRow>
+              <SettingsAction
+                label="Confirmar borrados"
+                hint={confirmMsg ?? "El próximo ciclo los borrará de todos los hosts (con copia de respaldo local en cada uno)."}
+                error={confirmError}
+                actionLabel={confirming ? "Confirmando…" : "Confirmar borrados"}
+                disabled={confirming || !config.active}
+                onPress={() => void onConfirmDeletions()}
+              />
+            </SettingsCard>
+          </SettingsSection>
+        ) : null}
 
         <SettingsSection title="Último plan">
           <SettingsCard>

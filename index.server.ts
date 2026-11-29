@@ -9,7 +9,7 @@ import { realExec } from "./server/exec";
 import { GitRepo } from "./server/git";
 import { FIRST_RUN_DELAY_MS, intervalMsFor, serialize, startScheduler, type Scheduler } from "./server/scheduler";
 import { readHosts, redact, sanitize, scrubView, StatusStore, type StatusView } from "./server/status";
-import { runNowRpc, statusRpc } from "./shared/rpc";
+import { confirmDeletionsRpc, runNowRpc, statusRpc } from "./shared/rpc";
 import { syncSettings, type SyncSettings } from "./shared/settings";
 
 const PREFIX = "[paseo-sync]";
@@ -59,7 +59,9 @@ function start(home: string, s: SyncSettings, status: StatusStore): Running {
       const git = new GitRepo(realExec, join(home, "plugin-sync", "state"), s.repo.trim(), s.branch, serverId);
       let r: Awaited<ReturnType<typeof runCycle>>;
       try {
-        r = await runCycle({ home, serverId, cli, git, dryRun: s.dryRun, now: () => new Date(), log });
+        // One shot: a confirmation from the status screen is consumed by this cycle.
+        const confirmedDeletions = status.takeConfirmed();
+        r = await runCycle({ home, serverId, cli, git, dryRun: s.dryRun, now: () => new Date(), log, confirmedDeletions });
       } catch (e) {
         r = { status: "error", actions: 0, error: (e as Error)?.message ?? String(e) };
       }
@@ -160,6 +162,13 @@ export default function contribute(server: PluginServerContext) {
     if (disposed || !running) return { started: false, reason: inactiveReason ?? "la sincronización está inactiva" };
     running.scheduler.runNow();
     return { started: true };
+  });
+
+  server.handle(confirmDeletionsRpc, () => {
+    if (disposed || !running) return { armed: false, reason: inactiveReason ?? "la sincronización está inactiva" };
+    if (!status.confirmDeletions()) return { armed: false, reason: "no hay borrados pendientes de confirmar" };
+    running.scheduler.runNow();
+    return { armed: true };
   });
 
   const unsubscribe = settings.subscribe(apply);

@@ -32,6 +32,7 @@ export const statusViewSchema = z.object({
       unreproducible: z.record(z.string(), z.string()),
     }),
   ),
+  pendingDeletions: z.object({ plugins: z.array(z.string()), settings: z.array(z.string()) }).optional(),
 });
 
 /** Current sync status of this daemon. */
@@ -46,4 +47,14 @@ export const runNowRpc = defineRpc({
   name: "sync.run-now",
   input: z.object({}),
   output: z.object({ started: z.boolean(), reason: z.string().optional() }),
+});
+
+/**
+ * Confirms the local deletions the mass-deletion breaker held back: the next cycle publishes them
+ * (one shot). `armed: false` (with a reason) when there is nothing pending or sync is inactive.
+ */
+export const confirmDeletionsRpc = defineRpc({
+  name: "sync.confirm-deletions",
+  input: z.object({}),
+  output: z.object({ armed: z.boolean(), reason: z.string().optional() }),
 });

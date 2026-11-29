@@ -58,6 +58,31 @@ describe("StatusStore", () => {
     expect(s.snapshot(cfg, []).lastLog).toEqual([]);
   });
 
+  it("keeps pendingDeletions from the last cycle; an error cycle without them keeps the previous ones", () => {
+    const s = new StatusStore();
+    const pending = { plugins: ["a", "b"], settings: ["a/x.json"] };
+    s.end({ status: "ok", actions: 0, pendingDeletions: pending }, new Date(1));
+    expect(s.snapshot(cfg, []).pendingDeletions).toEqual(pending);
+    expect(s.pendingDeletions()).toEqual(pending);
+    s.end({ status: "error", actions: 0, error: "x" }, new Date(2));
+    expect(s.snapshot(cfg, []).pendingDeletions).toEqual(pending);
+    s.end({ status: "ok", actions: 0 }, new Date(3));
+    expect(s.snapshot(cfg, []).pendingDeletions).toBeUndefined();
+    expect(s.pendingDeletions()).toBeUndefined();
+  });
+
+  it("confirmDeletions arms a one-shot copy of the pending deletions; nothing to arm without them", () => {
+    const s = new StatusStore();
+    expect(s.confirmDeletions()).toBe(false);
+    expect(s.takeConfirmed()).toBeUndefined();
+    const pending = { plugins: ["a"], settings: [] };
+    s.end({ status: "ok", actions: 0, pendingDeletions: pending }, new Date(1));
+    expect(s.confirmDeletions()).toBe(true);
+    pending.plugins.push("mutated-later");
+    expect(s.takeConfirmed()).toEqual({ plugins: ["a"], settings: [] });
+    expect(s.takeConfirmed()).toBeUndefined();
+  });
+
   it("setNext sets and clears nextRunAt", () => {
     const s = new StatusStore();
     s.setNext(new Date("2026-11-29T10:05:00.000Z"));
