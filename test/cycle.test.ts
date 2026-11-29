@@ -1,0 +1,386 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { PaseoCli } from "../server/cli";
+import { runCycle } from "../server/cycle";
+import { realExec, type Exec } from "../server/exec";
+import { GitRepo } from "../server/git";
+import { SELF_ID } from "../server/model";
+import fixture from "./fixtures/ls-windows.json";
+
+const exec: Exec = (cmd, args, opts = {}) =>
+  realExec(cmd, args, {
+    timeoutMs: 30_000,
+    ...opts,
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...opts.env },
+  });
+
+type Identity = Record<string, any>;
+type Row = { identity: Identity; revision: string; enabled: boolean };
+/** Every plugin the fake "world" knows: id -> identity + latest revision. */
+const catalog: Record<string, { identity: Identity; latest: string }> = Object.fromEntries(
+  (fixture as any[]).map((e) => [e.id, { identity: e.installation.identity, latest: e.installation.currentRevision }]),
+);
+
+/** In-memory stand-in for `paseo plugin ...` on one home. */
+class FakeCli {
+  table: Record<string, Row> = {
+    [SELF_ID]: { identity: { kind: "git", remote: "https://example.invalid/sync.git" }, revision: "x", enabled: true },
+  };
+  calls: string[] = [];
+  constructor(private readonly home: string) {}
+
+  install(id: string, revision = catalog[id].latest, enabled = true) {
+    this.table[id] = { identity: catalog[id].identity, revision, enabled };
+  }
+  private find(spec: string): string {
+    const hit = Object.entries(catalog).find(([, c]) => {
+      const i = c.identity;
+      return (
+        i.registry?.id === spec ||
+        (i.kind === "git" && spec === `git:${i.remote}`) ||
+        (i.kind === "npm" && spec === `npm:${i.packageName}`)
+      );
+    });
+    if (!hit) throw new Error(`unknown source ${spec}`);
+    return hit[0];
+  }
+  private need(id: string): Row {
+    const r = this.table[id];
+    if (!r) throw new Error(`not installed: ${id}`);
+    return r;
+  }
+
+  async ls(): Promise<unknown[]> {
+    this.calls.push("ls");
+    return Object.entries(this.table).map(([id, r]) => ({
+      id,
+      enabled: r.enabled,
+      status: "running",
+      installation: { identity: r.identity, currentRevision: r.revision },
+    }));
+  }
+  async add(source: string, ref?: string) {
+    this.calls.push(`add ${source}${ref ? ` --ref ${ref}` : ""}`);
+    const m = /^(npm:.+)@([^@/]+)$/.exec(source);
+    const id = this.find(m ? m[1] : source);
+    this.install(id, ref ?? (m ? m[2] : catalog[id].latest));
+  }
+  async update(id: string, t: { ref?: string; version?: string } | "latest") {
+    this.calls.push(`update ${id}`);
+    const r = this.need(id);
+    r.revision = t === "latest" ? catalog[id].latest : (t.ref ?? t.version ?? catalog[id].latest);
+  }
+  async remove(id: string) {
+    this.calls.push(`remove ${id}`);
+    this.need(id);
+    delete this.table[id];
+    // Paseo deletes a plugin's settings on uninstall.
+    rmSync(join(this.home, "plugin-settings", id), { recursive: true, force: true });
+  }
+  async enable(id: string) {
+    this.calls.push(`enable ${id}`);
+    this.need(id).enabled = true;
+  }
+  async disable(id: string) {
+    this.calls.push(`disable ${id}`);
+    this.need(id).enabled = false;
+  }
+  async reload(id: string) {
+    this.calls.push(`reload ${id}`);
+  }
+  mutations() {
+    return this.calls.filter((c) => c !== "ls");
+  }
+}
+
+let root: string;
+let remote: string;
+let t: number;
+const clock = () => new Date((t += 60_000));
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "paseo-cycle-"));
+  remote = join(root, "remote.git");
+  t = Date.now();
+  await exec("git", ["init", "--bare", "-b", "main", remote]);
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+type Host = { home: string; serverId: string; cli: FakeCli; git: GitRepo; logs: string[] };
+function host(name: string, git?: GitRepo): Host {
+  const home = join(root, name);
+  mkdirSync(home, { recursive: true });
+  return {
+    home,
+    serverId: `srv-${name}`,
+    cli: new FakeCli(home),
+    git: git ?? new GitRepo(exec, join(home, "plugin-sync", "state"), remote, "main", `srv-${name}`),
+    logs: [],
+  };
+}
+const cycle = (h: Host, dryRun = false, now: () => Date = clock) =>
+  runCycle({
+    home: h.home,
+    serverId: h.serverId,
+    cli: h.cli as unknown as PaseoCli,
+    git: h.git,
+    dryRun,
+    now,
+    log: (m) => h.logs.push(m),
+  });
+
+const settingsPath = (h: Host, key: string) => join(h.home, "plugin-settings", ...key.split("/"));
+const writeSetting = (h: Host, key: string, text: string) => {
+  mkdirSync(join(settingsPath(h, key), ".."), { recursive: true });
+  writeFileSync(settingsPath(h, key), text);
+};
+const readSetting = (h: Host, key: string) => readFileSync(settingsPath(h, key), "utf8");
+
+const remoteHead = async () =>
+  (await exec("git", ["--git-dir", remote, "rev-parse", "--verify", "--quiet", "main"]).catch(() => ({ stdout: "" })))
+    .stdout.trim();
+const remoteFile = async (path: string) => (await exec("git", ["--git-dir", remote, "show", `main:${path}`])).stdout;
+const remoteFileExists = (path: string) =>
+  exec("git", ["--git-dir", remote, "cat-file", "-e", `main:${path}`]).then(
+    () => true,
+    () => false,
+  );
+const remotePlugins = async () => JSON.parse(await remoteFile("plugins.json")).plugins;
+
+const GROUPS = '{"groups":[{"name":"work","projects":["a","b"]}]}\n';
+
+/** A seeds the repo with three plugins and Sidebar+ groups; B (empty, first boot) joins. */
+async function seeded() {
+  const A = host("a");
+  A.cli.install("sidebar-plus");
+  A.cli.install("mermaid");
+  A.cli.install("better-paseo", catalog["better-paseo"].latest, false);
+  writeSetting(A, "sidebar-plus/groups.json", GROUPS);
+  writeSetting(A, "mermaid/theme.json", '{"theme":"dark"}');
+  writeSetting(A, `${SELF_ID}/config.json`, '{"repo":"secret"}');
+  expect(await cycle(A)).toMatchObject({ status: "ok", actions: 0 });
+
+  const B = host("b");
+  const r = await cycle(B);
+  expect(r).toMatchObject({ status: "ok" });
+  expect(r.actions).toBeGreaterThan(0);
+  return { A, B };
+}
+
+describe("runCycle", { timeout: 60_000 }, () => {
+  it("A seeds the repo; B on first boot installs A's plugins and copies sidebar-plus/groups.json", async () => {
+    const { A, B } = await seeded();
+
+    const plugins = await remotePlugins();
+    expect(Object.keys(plugins).sort()).toEqual(["better-paseo", "mermaid", "sidebar-plus"]);
+    expect(plugins["better-paseo"]).toMatchObject({ enabled: false, updatedBy: "srv-a" });
+    expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe(GROUPS);
+    expect(await remoteFileExists(`settings/${SELF_ID}/config.json`)).toBe(false);
+    const hb = JSON.parse(await remoteFile("hosts/srv-a.json"));
+    expect(hb).toMatchObject({ unreproducible: {} });
+    expect(typeof hb.updatedAt).toBe("string");
+    const log = await exec("git", ["--git-dir", remote, "log", "--format=%s"]);
+    expect(log.stdout).toMatch(/^sync: srv-a \d+ change\(s\)$/m);
+
+    expect(Object.keys(B.cli.table).sort()).toEqual([SELF_ID, "better-paseo", "mermaid", "sidebar-plus"].sort());
+    expect(B.cli.table["better-paseo"].enabled).toBe(false);
+    expect(B.cli.table["mermaid"].revision).toBe(catalog["mermaid"].latest);
+    expect(readSetting(B, "sidebar-plus/groups.json")).toBe(GROUPS);
+    expect(readSetting(B, "mermaid/theme.json")).toBe('{"theme":"dark"}');
+    expect(existsSync(join(B.home, "plugin-sync", "last-synced.json"))).toBe(true);
+
+    // Converged: another round on both is a no-op.
+    const head = await remoteHead();
+    expect(await cycle(B)).toMatchObject({ status: "ok", actions: 0 });
+    expect(await cycle(A)).toMatchObject({ status: "ok", actions: 0 });
+    expect(await remoteHead()).toBe(head);
+  });
+
+  it("B edits the doc -> A receives it", async () => {
+    const { A, B } = await seeded();
+    const edited = '{"groups":[{"name":"home","projects":["c"]}]}\n';
+    writeSetting(B, "sidebar-plus/groups.json", edited);
+    expect(await cycle(B)).toMatchObject({ status: "ok", actions: 0 });
+    expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe(edited);
+
+    A.cli.calls = [];
+    expect(await cycle(A)).toMatchObject({ status: "ok", actions: 1 });
+    expect(readSetting(A, "sidebar-plus/groups.json")).toBe(edited);
+    expect(A.cli.mutations()).toEqual(["reload sidebar-plus"]);
+    const backups = join(A.home, "plugin-sync", "backups");
+    const [stamp] = readdirSync(backups);
+    expect(readFileSync(join(backups, stamp, "sidebar-plus", "groups.json"), "utf8")).toBe(GROUPS);
+  });
+
+  it("A uninstalls mermaid -> B removes it", async () => {
+    const { A, B } = await seeded();
+    await A.cli.remove("mermaid");
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    const plugins = await remotePlugins();
+    expect(plugins.mermaid).toMatchObject({ removed: true, updatedBy: "srv-a" });
+    expect(JSON.parse(await remoteFile("settings-index.json"))["mermaid/theme.json"]).toMatchObject({ deleted: true });
+    expect(await remoteFileExists("settings/mermaid/theme.json")).toBe(false);
+
+    B.cli.calls = [];
+    expect(await cycle(B)).toMatchObject({ status: "ok" });
+    expect(B.cli.table.mermaid).toBeUndefined();
+    expect(B.cli.mutations()).toContain("remove mermaid");
+    expect(existsSync(settingsPath(B, "mermaid/theme.json"))).toBe(false);
+    // its settings were backed up before removal
+    const backups = join(B.home, "plugin-sync", "backups");
+    expect(existsSync(backups)).toBe(true);
+    // and the removal doesn't bounce back
+    expect(await cycle(A)).toMatchObject({ status: "ok", actions: 0 });
+    expect(A.cli.table.mermaid).toBeUndefined();
+  });
+
+  it("retries on rejected push", async () => {
+    const { A, B: B2 } = await seeded();
+    // B's first push races with A: A's whole cycle lands first, so B's push is rejected.
+    let raced = false;
+    class RacingRepo extends GitRepo {
+      override async push() {
+        if (!raced) {
+          raced = true;
+          expect(await cycle(A)).toMatchObject({ status: "ok" });
+        }
+        return super.push();
+      }
+    }
+    B2.git = new RacingRepo(exec, join(B2.home, "plugin-sync", "state"), remote, "main", "srv-b");
+
+    const editedByA = '{"groups":[{"name":"from-a"}]}\n';
+    writeSetting(A, "sidebar-plus/groups.json", editedByA);
+    B2.cli.install("progress");
+
+    const r = await cycle(B2);
+    expect(r).toMatchObject({ status: "ok" });
+    expect(raced).toBe(true);
+    expect(B2.logs.some((l) => /rejected/i.test(l))).toBe(true);
+
+    const plugins = await remotePlugins();
+    expect(plugins.progress).toMatchObject({ updatedBy: "srv-b", revision: catalog.progress.latest });
+    expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe(editedByA);
+    expect(readSetting(B2, "sidebar-plus/groups.json")).toBe(editedByA);
+  });
+
+  it("gives up after 3 rejected pushes without writing the snapshot", async () => {
+    class AlwaysRejected extends GitRepo {
+      pushes = 0;
+      override async push() {
+        this.pushes++;
+        return "rejected" as const;
+      }
+    }
+    const A = host("a");
+    const git = new AlwaysRejected(exec, join(A.home, "plugin-sync", "state"), remote, "main", "srv-a");
+    A.git = git;
+    A.cli.install("mermaid");
+    const r = await cycle(A);
+    expect(r.status).toBe("error");
+    expect(r.error).toMatch(/reject/i);
+    expect(git.pushes).toBe(3);
+    expect(existsSync(join(A.home, "plugin-sync", "last-synced.json"))).toBe(false);
+  });
+
+  it("dryRun modifies neither the remote repo nor the home", async () => {
+    const { A, B } = await seeded();
+    writeSetting(A, "sidebar-plus/groups.json", '{"groups":[]}\n');
+    await A.cli.remove("better-paseo");
+    const head = await remoteHead();
+    const snapA = readFileSync(join(A.home, "plugin-sync", "last-synced.json"), "utf8");
+    A.cli.calls = [];
+    expect(await cycle(A, true)).toMatchObject({ status: "dry-run" });
+    expect(await remoteHead()).toBe(head);
+    expect(readFileSync(join(A.home, "plugin-sync", "last-synced.json"), "utf8")).toBe(snapA);
+    expect(A.cli.mutations()).toEqual([]);
+    expect(A.logs.some((l) => l.includes("sidebar-plus/groups.json"))).toBe(true);
+
+    // B in dry-run would receive both changes once A publishes; before that, plain no-op.
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    const head2 = await remoteHead();
+    const snapB = readFileSync(join(B.home, "plugin-sync", "last-synced.json"), "utf8");
+    B.cli.calls = [];
+    const r = await cycle(B, true);
+    expect(r).toMatchObject({ status: "dry-run" });
+    expect(r.actions).toBeGreaterThan(0);
+    expect(await remoteHead()).toBe(head2);
+    expect(B.cli.mutations()).toEqual([]);
+    expect(B.cli.table["better-paseo"]).toBeDefined();
+    expect(readSetting(B, "sidebar-plus/groups.json")).toBe(GROUPS);
+    expect(readFileSync(join(B.home, "plugin-sync", "last-synced.json"), "utf8")).toBe(snapB);
+    expect(B.logs.some((l) => l.includes("remove better-paseo"))).toBe(true);
+  });
+
+  it("skips settings files whose key is unsafe, with a warning", async () => {
+    const A = host("a");
+    A.cli.install("mermaid");
+    writeSetting(A, "mermaid/ok.json", "{}");
+    writeSetting(A, "mermaid/bad..json", "{}");
+    expect(await cycle(A)).toMatchObject({ status: "ok" });
+    expect(await remoteFileExists("settings/mermaid/ok.json")).toBe(true);
+    expect(await remoteFileExists("settings/mermaid/bad..json")).toBe(false);
+    expect(JSON.parse(await remoteFile("settings-index.json"))["mermaid/bad..json"]).toBeUndefined();
+    expect(A.logs.some((l) => l.startsWith("[paseo-sync]") && l.includes("mermaid/bad..json"))).toBe(true);
+  });
+
+  it("heartbeat is rewritten only when its content changes or after 24h", async () => {
+    const A = host("a");
+    A.cli.install("mermaid");
+    let now = Date.parse("2026-11-01T00:00:00Z");
+    const at = () => new Date(now);
+    expect(await cycle(A, false, at)).toMatchObject({ status: "ok" });
+    const hb1 = JSON.parse(await remoteFile("hosts/srv-a.json"));
+    expect(hb1).toEqual({ unreproducible: {}, updatedAt: "2026-11-01T00:00:00.000Z" });
+    const head1 = await remoteHead();
+
+    now += 23 * 3600_000;
+    expect(await cycle(A, false, at)).toMatchObject({ status: "ok" });
+    expect(await remoteHead()).toBe(head1);
+
+    // content change: an unreproducible plugin appears
+    A.cli.table["local-thing"] = { identity: { kind: "local" }, revision: "", enabled: true };
+    expect(await cycle(A, false, at)).toMatchObject({ status: "ok" });
+    const hb2 = JSON.parse(await remoteFile("hosts/srv-a.json"));
+    expect(hb2.unreproducible).toEqual({ "local-thing": "unsupported install kind: local" });
+    const head2 = await remoteHead();
+    expect(head2).not.toBe(head1);
+
+    now += 24 * 3600_000;
+    expect(await cycle(A, false, at)).toMatchObject({ status: "ok" });
+    expect(await remoteHead()).not.toBe(head2);
+    expect(JSON.parse(await remoteFile("hosts/srv-a.json")).updatedAt).toBe(new Date(now).toISOString());
+  });
+
+  it("failed apply: lastError in heartbeat, item retried next cycle", async () => {
+    await seeded();
+    const C = host("c");
+    const realAdd = C.cli.add.bind(C.cli);
+    let failMermaid = true;
+    C.cli.add = async (source: string, ref?: string) => {
+      if (failMermaid && source.includes("mermaid")) throw new Error("network down");
+      return realAdd(source, ref);
+    };
+    expect(await cycle(C)).toMatchObject({ status: "ok" });
+    expect(C.cli.table.mermaid).toBeUndefined();
+    expect(JSON.parse(await remoteFile("hosts/srv-c.json")).lastError).toMatch(/mermaid/);
+    // the failure didn't tombstone anything
+    expect((await remotePlugins()).mermaid).toMatchObject({ updatedBy: "srv-a" });
+    expect((await remotePlugins()).mermaid.removed).toBeUndefined();
+
+    failMermaid = false;
+    expect(await cycle(C)).toMatchObject({ status: "ok" });
+    expect(C.cli.table.mermaid).toBeDefined();
+    expect(JSON.parse(await remoteFile("hosts/srv-c.json")).lastError).toBeUndefined();
+  });
+
+  it("never throws: git failure is reported as error with [paseo-sync] log", async () => {
+    const A = host("a", new GitRepo(exec, join(root, "a", "state"), join(root, "missing.git"), "main", "srv-a"));
+    const r = await cycle(A);
+    expect(r.status).toBe("error");
+    expect(r.error).toBeTruthy();
+    expect(A.logs.some((l) => l.startsWith("[paseo-sync]"))).toBe(true);
+  });
+});

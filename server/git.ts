@@ -10,7 +10,7 @@ const REJECTED_RE = /\[rejected\]|non-fast-forward|fetch first/i;
 export class GitRepo {
   constructor(
     private readonly exec: Exec,
-    private readonly dir: string,
+    readonly dir: string,
     private readonly url: string,
     private readonly branch: string,
     private readonly serverId: string,
