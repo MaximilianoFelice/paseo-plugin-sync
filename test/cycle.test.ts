@@ -268,8 +268,9 @@ describe("runCycle", { timeout: 60_000 }, () => {
 
   it("a retry after a rejected push does not revert another host's concurrent change", async () => {
     const { A, B } = await seeded();
-    // A disables mermaid and edits groups; both reach the repo.
+    // A disables mermaid and sidebar-plus and edits groups; all reach the repo.
     await A.cli.disable("mermaid");
+    await A.cli.disable("sidebar-plus");
     writeSetting(A, "sidebar-plus/groups.json", '{"v":"x"}\n');
     expect(await cycle(A)).toMatchObject({ status: "ok" });
     // A edits groups again now (mtime earlier than B's upcoming apply write), not yet synced.
@@ -283,6 +284,7 @@ describe("runCycle", { timeout: 60_000 }, () => {
         if (!raced) {
           raced = true;
           await A.cli.enable("mermaid");
+          await A.cli.enable("sidebar-plus");
           expect(await cycle(A)).toMatchObject({ status: "ok" });
         }
         return super.push();
@@ -291,12 +293,16 @@ describe("runCycle", { timeout: 60_000 }, () => {
     B.git = new RacingRepo(exec, join(B.home, "plugin-sync", "state"), remote, "main", "srv-b");
     await new Promise((r) => setTimeout(r, 20)); // B's apply write gets a later mtime than A's edit
     B.cli.install("progress");
+    // B also disabled sidebar-plus locally: attempt 1 converges with the repo without any action.
+    await B.cli.disable("sidebar-plus");
     expect(await cycle(B)).toMatchObject({ status: "ok" });
     expect(raced).toBe(true);
 
     const plugins = await remotePlugins();
     expect(plugins.mermaid).toMatchObject({ enabled: true, updatedBy: "srv-a" });
+    expect(plugins["sidebar-plus"]).toMatchObject({ enabled: true, updatedBy: "srv-a" });
     expect(plugins.progress).toMatchObject({ updatedBy: "srv-b" });
+    expect(B.cli.table["sidebar-plus"].enabled).toBe(true);
     expect(await remoteFile("settings/sidebar-plus/groups.json")).toBe('{"v":"y"}\n');
     expect(B.cli.table.mermaid.enabled).toBe(true);
     expect(readSetting(B, "sidebar-plus/groups.json")).toBe('{"v":"y"}\n');
@@ -305,6 +311,7 @@ describe("runCycle", { timeout: 60_000 }, () => {
     expect(await cycle(A)).toMatchObject({ status: "ok", actions: 1 });
     expect(A.cli.mutations()).toEqual([`add ${catalog.progress.identity.registry.id}`]);
     expect(A.cli.table.mermaid.enabled).toBe(true);
+    expect(A.cli.table["sidebar-plus"].enabled).toBe(true);
     expect(readSetting(A, "sidebar-plus/groups.json")).toBe('{"v":"y"}\n');
   });
 

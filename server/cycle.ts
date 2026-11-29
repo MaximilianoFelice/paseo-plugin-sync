@@ -4,7 +4,7 @@ import { applyActions } from "./apply";
 import type { PaseoCli } from "./cli";
 import type { GitRepo } from "./git";
 import { parsePluginList, scanSettings } from "./inventory";
-import { isSafeKey, type LocalInventory, type PluginsFile, type SettingsIndex } from "./model";
+import { isSafeKey, type LivePlugin, type LocalInventory, type PluginsFile, type SettingsIndex } from "./model";
 import { finalizeSnapshot, reconcile, type Action, type Plan, type Snapshot } from "./reconcile";
 import { deleteRepoDoc, readRepoState, writeRepoDoc, writeRepoState } from "./repo-files";
 import { readSnapshot, writeSnapshot } from "./snapshot";
@@ -152,42 +152,28 @@ async function heartbeat(
 }
 
 /**
- * Baseline for the next attempt: `prev` plus the values of the actions that succeeded (taken from
- * plan.nextSnapshot, field by field for update/setEnabled). Failed actions and local-wins values
- * that were never pushed (publish/unpublish) keep their `prev` value. A first boot (null) stays a
- * first boot: its rules already let a newer remote value beat what the last attempt applied.
+ * Baseline for the next attempt after a rejected push: what this attempt would have persisted
+ * (`finalizeSnapshot`: applied values, converged values, failed items back to their local value),
+ * except that every entry this host PUBLISHED in the attempt goes back to the pre-attempt baseline
+ * `prev`, since that publication never landed and must still read as a local change. A first boot
+ * (null) stays a first boot: its rules already let a newer remote value beat what was applied.
  */
-function overlayApplied(prev: Snapshot | null, plan: Plan, failed: Action[]): Snapshot | null {
+function retryBaseline(
+  prev: Snapshot | null,
+  plan: Plan,
+  failed: Action[],
+  observed: Record<string, LivePlugin>,
+  remote: PluginsFile,
+): Snapshot | null {
   if (!prev) return null;
-  const out: Snapshot = { plugins: { ...prev.plugins }, settings: { ...prev.settings } };
-  const failedSet = new Set(failed);
-  for (const a of plan.actions) {
-    if (failedSet.has(a)) continue;
-    switch (a.type) {
-      case "writeSettings":
-      case "deleteSettings": {
-        const v = plan.nextSnapshot.settings[a.key];
-        if (v === undefined) delete out.settings[a.key];
-        else out.settings[a.key] = v;
-        break;
-      }
-      case "install":
-      case "remove": {
-        const v = plan.nextSnapshot.plugins[a.id];
-        if (v === undefined) delete out.plugins[a.id];
-        else out.plugins[a.id] = v;
-        break;
-      }
-      case "update":
-      case "setEnabled": {
-        const v = plan.nextSnapshot.plugins[a.id];
-        if (!v) break;
-        const cur = out.plugins[a.id] ?? plan.base.plugins[a.id] ?? v;
-        out.plugins[a.id] =
-          a.type === "update" ? { ...cur, source: v.source, revision: v.revision } : { ...cur, enabled: v.enabled };
-        break;
-      }
-    }
+  const out = finalizeSnapshot(plan, failed, observed);
+  for (const key of [...plan.publish, ...plan.unpublish]) {
+    if (Object.hasOwn(prev.settings, key)) out.settings[key] = prev.settings[key];
+    else delete out.settings[key];
+  }
+  for (const id of changedPlugins(plan, remote)) {
+    if (Object.hasOwn(prev.plugins, id)) out.plugins[id] = prev.plugins[id];
+    else delete out.plugins[id];
   }
   return out;
 }
@@ -249,7 +235,7 @@ export async function runCycle(d: CycleDeps): Promise<CycleResult> {
       if (await d.git.commitAll(`sync: ${d.serverId} ${changes} change(s)`)) {
         if ((await d.git.push()) === "rejected") {
           log(`push rejected (attempt ${attempt}/${MAX_ATTEMPTS})${attempt < MAX_ATTEMPTS ? ", retrying" : ""}`);
-          baseline = overlayApplied(baseline, plan, failed);
+          baseline = retryBaseline(baseline, plan, failed, observed, remote.plugins);
           continue;
         }
         log(`pushed ${changes} change(s)`);
