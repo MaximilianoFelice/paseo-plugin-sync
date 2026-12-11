@@ -21,7 +21,17 @@ const DEBOUNCE_MS = 10_000;
  */
 const cycleLock = serialize();
 
-const moduleDir = dirname(fileURLToPath(import.meta.url));
+/** Paseo evaluates the esbuild bundle with eval, where import.meta.url is undefined: never assume it. */
+function safeModuleDir(): string | undefined {
+  try {
+    const url = import.meta?.url;
+    return typeof url === "string" && url ? dirname(fileURLToPath(url)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const moduleDir = safeModuleDir();
 
 type Running = { scheduler: Scheduler; stop: () => void; startedAt: number; intervalMs: number };
 

@@ -19,6 +19,10 @@ describe("resolvePaseoHome", () => {
   it("falls back to homedir/.paseo", () => {
     expect(resolvePaseoHome({}, "/src/repo/server", "/h")).toBe("/h/.paseo");
   });
+  it("tolerates a missing moduleDir", () => {
+    expect(resolvePaseoHome({}, undefined, "/h")).toBe("/h/.paseo");
+    expect(resolvePaseoHome({ PASEO_HOME: "/x" }, undefined, "/h")).toBe("/x");
+  });
 });
 
 describe("readServerId", () => {
